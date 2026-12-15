@@ -158,8 +158,15 @@ public sealed class ProxyService
         }
 
         var diagnosticsEnabled = cfg.ExperimentalDiagnostics;
-        var isChat = rest.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
-                     && HttpMethods.IsPost(ctx.Request.Method);
+        var isPost = HttpMethods.IsPost(ctx.Request.Method);
+        var endpoint = rest.TrimEnd('/');
+        var isChat = isPost && endpoint.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase);
+        var isResponses = isPost && endpoint.EndsWith("/responses", StringComparison.OrdinalIgnoreCase);
+        var isGeneration = isChat || isResponses;
+        // WorkBuddy 可使用 /v1 基址或直接配置 Responses 地址；仅规范化两种标准的短路径。
+        if (isGeneration && (endpoint.Equals("/responses", StringComparison.OrdinalIgnoreCase) || endpoint.Equals("/chat/completions", StringComparison.OrdinalIgnoreCase)))
+            rest = "/v1" + endpoint;
+        if (isGeneration) Interlocked.Increment(ref TotalRequests);
 
         if (!ctx.Request.Headers.ContainsKey("Authorization"))
             LogStore.Instance.Warn("请求", "未携带 Authorization 头");
@@ -178,7 +185,6 @@ public sealed class ProxyService
         var diagnosticMode = "unknown";
         var diagnosticBodyBytes = -1;
         var sw = Stopwatch.StartNew();
-        Interlocked.Increment(ref TotalRequests);
 
         string alias = "";
         string target = "";
@@ -190,7 +196,7 @@ public sealed class ProxyService
         {
             // JSON 请求体只读一次；其他格式（例如文件上传）保持原样透传。
             var contentType = ctx.Request.ContentType ?? "";
-            var isJson = isChat || contentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase)
+            var isJson = isGeneration || contentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase)
                 || contentType.Split(';')[0].Trim().EndsWith("+json", StringComparison.OrdinalIgnoreCase);
             var payload = isJson ? await ReadBodyAsync(ctx) : null;
             try { (client, conversationId, sessionSource, hasTraceId, hasRequestId) = IdentifyClient(ctx, payload, cfg.ClientType); }
@@ -215,18 +221,19 @@ public sealed class ProxyService
                 catch (Exception) { diagnosticDetails += " correlation_error=unavailable"; }
             }
             var requestModel = payload is { Length: > 0 } ? ReadModel(payload) : "";
-            var mode = ResolveMode(cfg, requestModel, route);
+            var mode = isResponses ? "responses-native" : ResolveMode(cfg, requestModel, route);
+            void Capture(JsonObject? reported) { if (reported is not null) usage = reported; }
             if (diagnosticsEnabled)
             {
                 diagnosticBodyBytes = payload?.Length ?? -1;
-                diagnosticMode = mode.ToLowerInvariant() switch { "responses" => "responses", "rewrite" => "rewrite", "chat" => "chat", _ => "other" };
+                diagnosticMode = mode.ToLowerInvariant() switch { "responses-native" => "responses-native", "responses" => "responses", "rewrite" => "rewrite", "chat" => "chat", _ => "other" };
             }
             alias = requestModel;
             target = ResolveModel(cfg, alias);
 
             if (isChat && string.Equals(mode, "responses", StringComparison.OrdinalIgnoreCase))
             {
-                (alias, target, usage, failed) = await TranslateChatAsync(ctx, cfg, route, payload ?? Array.Empty<byte>());
+                (alias, target, _, failed) = await TranslateChatAsync(ctx, cfg, route, payload ?? Array.Empty<byte>(), Capture);
             }
             else if (isChat && string.Equals(mode, "rewrite", StringComparison.OrdinalIgnoreCase))
             {
@@ -234,20 +241,21 @@ public sealed class ProxyService
                 target = ResolveModel(cfg, alias);
                 var rewritten = RewriteChatBody(payload ?? Array.Empty<byte>(), cfg.MinOutputTokens, cfg.MaxOutputTokens);
                 rewritten = ApplyModelMapping(rewritten, target);   // 透传前必须把别名换成真实模型名
-                (_, _, usage) = await PassthroughAsync(ctx, route, rest, rewritten, target);
+                failed = await PassthroughAsync(ctx, route, rest, RequestChatUsage(rewritten, route), Capture, isGeneration, isResponses);
             }
             else
             {
                 alias = requestModel;
                 target = ResolveModel(cfg, alias);
                 var forwarded = payload is null ? null : ApplyModelMapping(payload, target);
-                (_, _, usage) = await PassthroughAsync(ctx, route, rest, forwarded, target);
+                if (isChat && forwarded is not null) forwarded = RequestChatUsage(forwarded, route);
+                failed = await PassthroughAsync(ctx, route, rest, forwarded, Capture, isGeneration, isResponses);
             }
         }
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
         {
             cancelled = true;
-            LogStore.Instance.Info("转发", "客户端已断开（不算上游失败）");
+            // 在 finally 统一记录此次请求及中断状态。
         }
         catch (Exception ex)
         {
@@ -274,36 +282,36 @@ public sealed class ProxyService
             sw.Stop();
             // 499 = 客户端主动断开，语义上不是上游故障
             var status = cancelled ? 499 : failed ? 502 : ctx.Response.StatusCode;
-            Interlocked.Add(ref TotalMs, sw.ElapsedMilliseconds);
-            if (status >= 400 && status != 499) Interlocked.Increment(ref FailedRequests);
+            var counts = isGeneration ? ReadUsage(usage) : null;
+            if (isGeneration)
+            {
+                Interlocked.Add(ref TotalMs, sw.ElapsedMilliseconds);
+                if (status >= 400 && status != 499) Interlocked.Increment(ref FailedRequests);
+            }
 
-            if (status >= 400)
-                LogStore.Instance.Warn("请求", $"失败（HTTP {status}）");
-            else
-                LogStore.Instance.Request(route.Prefix, alias, target, status, sw.ElapsedMilliseconds);
+            LogStore.Instance.Request(route.Prefix, alias, target, status, sw.ElapsedMilliseconds,
+                isGeneration ? counts is null ? " · 未获得完整用量" : "" : " · 非生成接口");
             if (diagnosticsEnabled)
             {
                 try
                 {
-                static string Count(JsonObject? obj, string first, string second)
-                {
-                    var value = obj?[first] ?? obj?[second];
-                    return value is JsonValue number && number.TryGetValue<long>(out var count) && count >= 0 ? count.ToString(System.Globalization.CultureInfo.InvariantCulture) : "unknown";
-                }
-                var selected = conversationId.Length >= 20 ? conversationId[..20] : "missing";
-                var error = cancelled ? "cancelled" : failed ? "proxy_or_stream" : status >= 400 ? "http_error" : "none";
-                LogStore.Instance.Diagnostic($"client={client} session_source={sessionSource} session_stat_sha256_20={selected} trace_present={hasTraceId} request_id_present={hasRequestId} mode={diagnosticMode} body_bytes={diagnosticBodyBytes} status={status} cancelled={cancelled} error_category={error} duration_ms={sw.ElapsedMilliseconds} response_stream={ctx.Response.ContentType?.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase) == true} usage_present={usage is not null} input_tokens={Count(usage, "input_tokens", "prompt_tokens")} output_tokens={Count(usage, "output_tokens", "completion_tokens")} {diagnosticDetails}");
+                    var selected = conversationId.Length >= 20 ? conversationId[..20] : "missing";
+                    var error = cancelled ? "cancelled" : failed ? "proxy_or_stream" : status >= 400 ? "http_error" : "none";
+                    var protocol = isResponses ? "responses" : isChat ? "chat" : "other";
+                    static string Count(long? count) => count?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown";
+                    LogStore.Instance.Diagnostic($"client={client} session_source={sessionSource} session_stat_sha256_20={selected} trace_present={hasTraceId} request_id_present={hasRequestId} protocol={protocol} mode={diagnosticMode} body_bytes={diagnosticBodyBytes} status={status} cancelled={cancelled} error_category={error} duration_ms={sw.ElapsedMilliseconds} response_stream={ctx.Response.ContentType?.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase) == true} usage_present={counts is not null} input_tokens={Count(counts?.Input)} output_tokens={Count(counts?.Output)} {diagnosticDetails}");
                 }
                 catch (Exception) { }
             }
             // 展示名用映射名（alias），计价用真实名（target）——两列分开存，别把不同上游混在一起
-            RecordUsage(route.Prefix, alias, target, usage, sw.ElapsedMilliseconds, status, conversationId, startedAt,
-                        client, traceId, dialogId, dialogIdMissing, correlation);
+            if (isGeneration)
+                RecordUsage(route.Prefix, alias, target, usage, sw.ElapsedMilliseconds, status, conversationId, startedAt,
+                            client, traceId, dialogId, dialogIdMissing, correlation);
         }
     }
 
     /// <summary>Chat Completions → Responses API 翻译转发</summary>
-    private async Task<(string alias, string target, JsonObject? usage, bool failed)> TranslateChatAsync(HttpContext ctx, AppConfig cfg, RouteRule route, byte[] bodyBytes)
+    private async Task<(string alias, string target, JsonObject? usage, bool failed)> TranslateChatAsync(HttpContext ctx, AppConfig cfg, RouteRule route, byte[] bodyBytes, Action<JsonObject?> capture)
     {
         var raw = Encoding.UTF8.GetString(bodyBytes);
 
@@ -406,10 +414,13 @@ public sealed class ProxyService
             using var reader = new StreamReader(up, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 8192, leaveOpen: true);
             var buffer = new char[8192];
             int read;
-            while ((read = await reader.ReadAsync(buffer.AsMemory(), ctx.RequestAborted)) > 0)
-                await translator.FeedAsync(new string(buffer, 0, read));
-
-            await translator.EndAsync();
+            try
+            {
+                while ((read = await reader.ReadAsync(buffer.AsMemory(), ctx.RequestAborted)) > 0)
+                    await translator.FeedAsync(new string(buffer, 0, read));
+                await translator.EndAsync();
+            }
+            finally { capture(translator.Usage); }
             if (translator.Failed)
                 LogStore.Instance.Warn("上游", "流式响应失败或提前中断");
             resp.Dispose();
@@ -420,6 +431,7 @@ public sealed class ProxyService
             var json = await resp.Content.ReadAsStringAsync(ctx.RequestAborted);
             JsonObject? parsed = null;
             try { parsed = JsonNode.Parse(json) as JsonObject; } catch { }
+            capture(parsed?["usage"] as JsonObject);
             var outJson = parsed is null
                 ? json
                 : Translator.ToChatCompletion(parsed, alias).ToJsonString();
@@ -438,11 +450,10 @@ public sealed class ProxyService
     }
 
     /// <summary>原样透传（NewAPI 等中转）</summary>
-    private async Task<(string alias, string target, JsonObject? usage)> PassthroughAsync(
-        HttpContext ctx, RouteRule route, string rest, byte[]? bodyOverride = null, string? model = null)
+    private async Task<bool> PassthroughAsync(HttpContext ctx, RouteRule route, string rest, byte[]? bodyOverride,
+        Action<JsonObject?> capture, bool generation, bool responses)
     {
         var url = Combine(route.Upstream, rest) + ctx.Request.QueryString.Value;
-        JsonObject? returnUsage = null;
 
         using var req = new HttpRequestMessage(new HttpMethod(ctx.Request.Method), url);
         var payload = Array.Empty<byte>();
@@ -458,9 +469,6 @@ public sealed class ProxyService
             }
         }
 
-        // 透传模式不解析请求体，这里补一次，否则统计里没有模型名
-        if (string.IsNullOrWhiteSpace(model) && payload.Length > 0)
-            model = ReadModel(payload);
         CopyAuth(ctx, req, route);
 
         using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ctx.RequestAborted);
@@ -478,24 +486,26 @@ public sealed class ProxyService
             ctx.Response.Headers["X-Accel-Buffering"] = "no";
         }
 
+        var mediaType = resp.Content.Headers.ContentType?.MediaType;
+        var sse = string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+        var json = mediaType is null || mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase) || mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase);
+        using var sniffer = generation && resp.IsSuccessStatusCode && (sse || json) ? new UsageSniffer(sse, responses) : null;
         await using var up = await resp.Content.ReadAsStreamAsync(ctx.RequestAborted);
-        var sniffer = new UsageSniffer();
         var buffer = new byte[8192];
-        int read;
-        while ((read = await up.ReadAsync(buffer, ctx.RequestAborted)) > 0)
+        try
         {
-            sniffer.Feed(buffer.AsSpan(0, read));
-            await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
-            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+            int read;
+            while ((read = await up.ReadAsync(buffer, ctx.RequestAborted)) > 0)
+            {
+                sniffer?.Feed(buffer.AsSpan(0, read));
+                await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
+                if (sse) await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+            }
+            sniffer?.Complete();
         }
-        returnUsage = sniffer.ToUsage();
-
-        if ((int)resp.StatusCode >= 400)
-        {
-            LogStore.Instance.Warn("上游", $"请求失败（HTTP {(int)resp.StatusCode}）");
-        }
-
-        return (model ?? "", model ?? "", returnUsage);
+        finally { capture(sniffer?.Usage); }
+        if (sniffer?.Failed == true) LogStore.Instance.Warn("上游", "生成响应失败或未收到完整结束事件");
+        return sniffer?.Failed == true;
     }
 
     private static async Task<byte[]> ReadBodyAsync(HttpContext ctx)
@@ -611,45 +621,83 @@ public sealed class ProxyService
                 : agent.Contains("deepseek", StringComparison.OrdinalIgnoreCase) && agent.Contains("harness", StringComparison.OrdinalIgnoreCase) ? "deepseek-harness" : "unknown";
         }
 
-        static string Normalize(string? value)
-        {
-            value = value?.Trim();
-            return Guid.TryParseExact(value, "D", out var id) || Guid.TryParseExact(value, "N", out id)
-                ? id.ToString("D") : "";
-        }
+        var ids = ReadWorkBuddyIds(ctx, payload);
+        var id = ids.Session.Valid ? ids.Session.Id : null;
+        return (client, id is Guid session ? WorkBuddyLogEvidence.HashSession(session) : "",
+            ids.Session.Valid ? ids.Session.Source : "conflict", ids.Trace.Present, ids.Request.Present);
+    }
 
-        var session = "";
-        var source = "none";
-        if (ctx.Request.Headers.TryGetValue("X-Conversation-ID", out var values) && values.Count == 1)
+    private sealed class InboundId
+    {
+        public Guid? Id;
+        public string Source = "none";
+        public bool Present;
+        public bool Valid = true;
+        public bool OpaqueHeader;
+        public void Add(string? text, string source)
         {
-            session = Normalize(values[0]);
-            if (session.Length > 0) source = "header";
+            Present = true;
+            if ((!Guid.TryParseExact(text?.Trim(), "D", out var id) && !Guid.TryParseExact(text?.Trim(), "N", out id)) || id == Guid.Empty)
+            {
+                Valid = false;
+                OpaqueHeader = source == "header" && !string.IsNullOrWhiteSpace(text);
+                return;
+            }
+            if (Id is Guid first && first != id) Valid = false;
+            if (Id is null) { Id = id; Source = source; }
         }
-        var trace = ctx.Request.Headers.ContainsKey("X-Trace-ID");
-        var request = ctx.Request.Headers.ContainsKey("X-Conversation-Request-ID");
+    }
+
+    private static (InboundId Session, InboundId Trace, InboundId Request) ReadWorkBuddyIds(HttpContext ctx, byte[]? payload)
+    {
+        var session = new InboundId(); var trace = new InboundId(); var request = new InboundId();
+        var fields = new[]
+        {
+            ("X-Conversation-ID", "conversationId", "conversation_id", session),
+            ("X-Trace-ID", "traceId", "trace_id", trace),
+            ("X-Conversation-Request-ID", "conversationRequestId", "conversation_request_id", request)
+        };
+        foreach (var (header, _, _, id) in fields)
+            if (ctx.Request.Headers.TryGetValue(header, out var values))
+            {
+                if (values.Count != 1) { id.Present = true; id.Valid = false; }
+                else id.Add(values[0], "header");
+            }
+
+        if (payload is { Length: > 0 })
         try
         {
-            if (payload is { Length: > 0 } && JsonNode.Parse(payload) is JsonObject body)
+            using var document = System.Text.Json.JsonDocument.Parse(payload);
+            void ReadObject(System.Text.Json.JsonElement obj, string source)
             {
-                // 只检查明确的元数据位置，不遍历消息内容。
-                foreach (var metadata in new[] { body, body["metadata"] as JsonObject })
+                if (obj.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+                var seen = new HashSet<InboundId>();
+                var metadataSeen = false;
+                foreach (var property in obj.EnumerateObject())
                 {
-                    if (metadata is null) continue;
-                    trace |= metadata.ContainsKey("traceId");
-                    request |= metadata.ContainsKey("conversationRequestId");
-                    if (session.Length == 0 && metadata["conversationId"] is JsonValue value
-                        && value.TryGetValue<string>(out var text))
+                    if (source == "body" && property.NameEquals("metadata"))
                     {
-                        session = Normalize(text);
-                        if (session.Length > 0) source = ReferenceEquals(metadata, body) ? "body" : "metadata";
+                        if (metadataSeen) foreach (var (_, _, _, id) in fields) { id.Valid = false; id.OpaqueHeader = false; }
+                        else ReadObject(property.Value, "metadata");
+                        metadataSeen = true;
+                        continue;
+                    }
+                    foreach (var (_, camel, snake, id) in fields)
+                    {
+                        if (!property.NameEquals(camel) && !property.NameEquals(snake)) continue;
+                        if (!seen.Add(id)) id.Valid = false;
+                        id.Add(property.Value.ValueKind == System.Text.Json.JsonValueKind.String ? property.Value.GetString() : null, source);
+                        id.OpaqueHeader = false;
                     }
                 }
             }
+            ReadObject(document.RootElement, "body");
         }
-        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { }
-        if (session.Length > 0)
-            session = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("conversation:" + session))).ToLowerInvariant();
-        return (client, session, source, trace, request);
+        catch (System.Text.Json.JsonException)
+        {
+            foreach (var (_, _, _, id) in fields) { id.Valid = false; id.OpaqueHeader = false; }
+        }
+        return (session, trace, request);
     }
 
     // 会话识别只检查协议元数据。请求/trace 摘要使用本进程随机密钥，避免保存原始标识，
@@ -730,65 +778,16 @@ public sealed class ProxyService
 
     private static (string traceId, string dialogId, bool dialogIdMissing) IdentifyWorkBuddyTurn(HttpContext ctx, byte[]? payload)
     {
-        JsonObject body;
-        try
-        {
-            if (payload is not { Length: > 0 } || JsonNode.Parse(payload) is not JsonObject parsed)
-                return ("", "", false);
-            body = parsed;
-        }
-        catch (System.Text.Json.JsonException) { return ("", "", false); }
-
-        // 任一位置的字段无效、重复或不一致时，禁止据此推断。
-        (Guid? id, bool missing, bool valid) ReadIdentity(string header, string field)
-        {
-            var found = false;
-            var valid = true;
-            Guid? first = null;
-            void Add(string? value)
-            {
-                found = true;
-                if (!Guid.TryParseExact(value?.Trim(), "D", out var id) && !Guid.TryParseExact(value?.Trim(), "N", out id))
-                {
-                    valid = false;
-                    return;
-                }
-                if (first is not null && first != id) valid = false;
-                first ??= id;
-            }
-            if (ctx.Request.Headers.TryGetValue(header, out var headers))
-            {
-                if (headers.Count != 1) { found = true; valid = false; }
-                else Add(headers[0]);
-            }
-            foreach (var obj in new[] { body, body["metadata"] as JsonObject })
-            {
-                if (obj is null || !obj.ContainsKey(field)) continue;
-                if (obj[field] is JsonValue value && value.TryGetValue<string>(out var text)) Add(text);
-                else { found = true; valid = false; }
-            }
-            return (first, !found, valid);
-        }
-
-        var conversation = ReadIdentity("X-Conversation-ID", "conversationId");
-        var trace = ReadIdentity("X-Trace-ID", "traceId");
-        var request = ReadIdentity("X-Conversation-Request-ID", "conversationRequestId");
-        if (!conversation.valid || conversation.missing || !trace.valid) return ("", "", false);
-        // WorkBuddy 的辅助请求可能携带非 UUID 请求头；它不是“缺失”，只能作为同 trace 的
-        // 唯一主请求的候选关联。多值、正文同时提供、空值等情况保持未知，不能据此合并。
-        var unrecognizedRequest = !request.valid &&
-            ctx.Request.Headers.TryGetValue("X-Conversation-Request-ID", out var requestHeaders) &&
-            requestHeaders.Count == 1 && !string.IsNullOrWhiteSpace(requestHeaders[0]) &&
-            !body.ContainsKey("conversationRequestId") &&
-            !(body["metadata"] is JsonObject metadata && metadata.ContainsKey("conversationRequestId"));
-        if (!request.valid && !unrecognizedRequest) return ("", "", false);
+        var (conversation, trace, request) = ReadWorkBuddyIds(ctx, payload);
+        if (!conversation.Valid || conversation.Id is null || !trace.Valid || (!request.Valid && !request.OpaqueHeader))
+            return ("", "", false);
         static string Digest(string domain, Guid? id)
         {
             if (id is null) return "";
             var bytes = Encoding.UTF8.GetBytes(domain + ":" + id.Value.ToString("D"));
             return Convert.ToHexString(System.Security.Cryptography.HMACSHA256.HashData(UsageIdentityKey, bytes)).ToLowerInvariant();
         }
-        return (Digest("trace", trace.id), Digest("dialog", request.id), request.missing || unrecognizedRequest);
+        return (Digest("trace", trace.Id), Digest("dialog", request.Id), !request.Present || request.OpaqueHeader);
     }
 
     // 仅在本进程生命周期内关联诊断标识，避免无密钥哈希被离线枚举。
@@ -830,6 +829,7 @@ public sealed class ProxyService
                 ObjectFields(body["metadata"] as JsonObject, "metadata");
                 if (body["stream"] is JsonValue stream && stream.TryGetValue<bool>(out var enabled)) requestStream = enabled ? "true" : "false";
                 if (body["messages"] is JsonArray messages) messageCount = messages.Count;
+                else if (body["input"] is JsonArray input) messageCount = input.Count;
                 if (body["tools"] is JsonArray tools) toolCount = tools.Count;
             }
         }
@@ -940,6 +940,52 @@ public sealed class ProxyService
         return $"correlation_v1={string.Join(",", entries)} correlation_body={bodyState} correlation_metadata={metadataState} correlation_scope=headers_allowlist_body_top_metadata_only correlation_unknown=not_checked correlation_digest_policy=uuid_only_opaque_skipped correlation_digest_scope=process_cross_location correlation_truncated={truncated}";
     }
 
+    private static byte[] RequestChatUsage(byte[] payload, RouteRule route)
+    {
+        // 只为官方端点补默认选项；兼容上游未必支持它，不能为统计而导致请求失败。
+        if (!Uri.TryCreate(route.Upstream, UriKind.Absolute, out var uri) || uri.Host != "api.openai.com" || uri.Scheme != "https") return payload;
+        try
+        {
+            if (JsonNode.Parse(payload) is not JsonObject body || body["stream"] is not JsonValue flag || !flag.TryGetValue<bool>(out var stream) || !stream) return payload;
+            if (body["stream_options"] is JsonObject options)
+            {
+                if (options.ContainsKey("include_usage")) return payload;
+                options["include_usage"] = true;
+            }
+            else if (!body.ContainsKey("stream_options")) body["stream_options"] = new JsonObject { ["include_usage"] = true };
+            else return payload;
+            return Encoding.UTF8.GetBytes(body.ToJsonString());
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or ArgumentException or InvalidOperationException) { return payload; }
+    }
+
+    internal static long? TokenCount(JsonNode? node)
+    {
+        if (node is not JsonValue value) return null;
+        if (!value.TryGetValue<long>(out var count))
+        {
+            if (value.TryGetValue<int>(out var small)) count = small;
+            else return null;
+        }
+        // 防止异常上游返回的数量溢出统计累计；不推测或四舍五入。
+        return count is >= 0 and <= 1_000_000_000_000 ? count : null;
+    }
+
+    private static (long Input, long Output, long CacheRead, long CacheWrite)? ReadUsage(JsonObject? usage)
+    {
+        if (usage is null) return null;
+        var responses = TokenCount(usage["input_tokens"]) is not null && TokenCount(usage["output_tokens"]) is not null;
+        var prompt = TokenCount(usage[responses ? "input_tokens" : "prompt_tokens"]);
+        var completion = TokenCount(usage[responses ? "output_tokens" : "completion_tokens"]);
+        if (prompt is null || completion is null) return null;
+        var details = usage[responses ? "input_tokens_details" : "prompt_tokens_details"] as JsonObject;
+        var cacheRead = TokenCount(details?["cached_tokens"]) ?? TokenCount(usage["prompt_cache_hit_tokens"]) ?? TokenCount(usage["cache_read_input_tokens"]) ?? 0;
+        var cacheWrite = TokenCount(details?["cache_write_tokens"]) ?? TokenCount(usage["cache_creation_input_tokens"]) ?? 0;
+        cacheRead = Math.Min(prompt.Value, cacheRead);
+        cacheWrite = Math.Min(prompt.Value - cacheRead, cacheWrite);
+        return (prompt.Value, completion.Value, cacheRead, cacheWrite);
+    }
+
     /// <summary>把 usage 记进统计。兼容 Responses（input/output）与 Chat（prompt/completion）两种形状。</summary>
     /// <param name="model">展示名：映射名（客户端填的别名），界面按它分组。</param>
     /// <param name="target">真实名：发给上游的模型名，计价用它。</param>
@@ -948,24 +994,9 @@ public sealed class ProxyService
                                     string dialogId, bool dialogIdMissing,
                                     (string session, string parent, string request, string root, bool invalid) correlation)
     {
-        if (usage is null) { UsageStats.Record(route, model, target, 0, 0, 0, 0, ms, status, conversationId, startedAt, client, traceId, dialogId, dialogIdMissing, correlation.session, correlation.parent, correlation.request, correlation.root, correlation.invalid); return; }
-
-        var prompt = usage["input_tokens"]?.GetValue<long?>()
-                     ?? usage["prompt_tokens"]?.GetValue<long?>() ?? 0;
-        var completion = usage["output_tokens"]?.GetValue<long?>()
-                         ?? usage["completion_tokens"]?.GetValue<long?>() ?? 0;
-
-        // 缓存命中/写入：Responses 放在 input_tokens_details，Chat 放在 prompt_tokens_details，
-        // 另有一些上游用 Anthropic 风格的顶层字段
-        var details = usage["input_tokens_details"] as JsonObject
-                      ?? usage["prompt_tokens_details"] as JsonObject;
-
-        var cacheRead = details?["cached_tokens"]?.GetValue<long?>()
-                        ?? usage["cache_read_input_tokens"]?.GetValue<long?>() ?? 0;
-        var cacheWrite = details?["cache_write_tokens"]?.GetValue<long?>()
-                         ?? usage["cache_creation_input_tokens"]?.GetValue<long?>() ?? 0;
-
-        UsageStats.Record(route, model, target, prompt, completion, cacheRead, cacheWrite, ms, status, conversationId, startedAt, client, traceId, dialogId, dialogIdMissing, correlation.session, correlation.parent, correlation.request, correlation.root, correlation.invalid);
+        var counts = ReadUsage(usage);
+        var (prompt, completion, cacheRead, cacheWrite) = counts.GetValueOrDefault();
+        UsageStats.Record(route, model, target, prompt, completion, cacheRead, cacheWrite, ms, status, conversationId, startedAt, client, traceId, dialogId, dialogIdMissing, correlation.session, correlation.parent, correlation.request, correlation.root, correlation.invalid, hasUsage: counts is not null);
     }
 
     private static void CopyAuth(HttpContext ctx, HttpRequestMessage req, RouteRule route)
@@ -1012,45 +1043,107 @@ public sealed class ProxyService
 
     private static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";
 
-    /// <summary>
-    /// 透传模式下上游的响应是字节流直接转发的，这里顺手扫一眼最后出现的 usage 字段。
-    /// 只做尽力而为：扫不到就记 0，不会影响转发本身。
-    /// </summary>
-    private sealed class UsageSniffer
+    // 只解析协议规定的位置；不会搜索模型输出内的同名字段。超过上限时仍原样转发。
+    private sealed class UsageSniffer(bool sse, bool responses) : IDisposable
     {
-        private readonly System.Text.StringBuilder _tail = new();
-        private JsonObject? _usage;
+        private const int MaxBytes = 8 * 1024 * 1024;
+        private readonly MemoryStream _line = new();
+        private readonly MemoryStream _data = new();
+        private string _event = "";
+        private bool _lineTooLong, _eventTooLong, _afterCr, _first = true, _hasData, _terminal;
+        public JsonObject? Usage { get; private set; }
+        public bool Failed { get; private set; }
 
-        public void Feed(ReadOnlySpan<byte> data)
+        public void Feed(ReadOnlySpan<byte> bytes)
         {
-            _tail.Append(System.Text.Encoding.UTF8.GetString(data));
-            if (_tail.Length > 16384) _tail.Remove(0, _tail.Length - 16384);
-            if (_tail.ToString().Contains("\"usage\"", StringComparison.Ordinal)) Extract();
-        }
-
-        private void Extract()
-        {
-            var text = _tail.ToString();
-            var idx = text.LastIndexOf("\"usage\"", StringComparison.Ordinal);
-            if (idx < 0) return;
-
-            var start = text.IndexOf('{', idx);
-            if (start < 0) return;
-
-            var depth = 0;
-            for (var i = start; i < text.Length; i++)
+            if (!sse) { Append(_data, bytes, ref _eventTooLong); return; }
+            foreach (byte b in bytes)
             {
-                if (text[i] == '{') depth++;
-                else if (text[i] == '}')
+                if (_afterCr) { _afterCr = false; if (b == 10) continue; }
+                if (b is 10 or 13) { EndLine(); _afterCr = b == 13; }
+                else if (!_lineTooLong)
                 {
-                    depth--;
-                    if (depth != 0) continue;
-                    try { _usage = JsonNode.Parse(text[start..(i + 1)]) as JsonObject; } catch { }
-                    return;
+                    if (_line.Length < MaxBytes) _line.WriteByte(b);
+                    else { _lineTooLong = true; _line.SetLength(0); }
                 }
             }
         }
 
-        public JsonObject? ToUsage() => _usage;
+        private static void Append(MemoryStream dest, ReadOnlySpan<byte> bytes, ref bool overflow)
+        {
+            if (overflow) return;
+            if (dest.Length + bytes.Length > MaxBytes) { overflow = true; dest.SetLength(0); }
+            else dest.Write(bytes);
+        }
+
+        private void EndLine()
+        {
+            var line = _line.GetBuffer().AsSpan(0, (int)_line.Length);
+            if (_first && line.StartsWith(new byte[] { 239, 187, 191 })) line = line[3..];
+            _first = false;
+            if (_lineTooLong) _eventTooLong = true;
+            else if (line.IsEmpty)
+            {
+                if (_hasData && !_eventTooLong) Inspect(_data.GetBuffer().AsSpan(0, (int)_data.Length));
+                _data.SetLength(0);
+                _hasData = _eventTooLong = false;
+                _event = "";
+            }
+            else
+            {
+                var colon = line.IndexOf((byte)':');
+                var key = colon < 0 ? line : line[..colon];
+                var value = colon < 0 ? ReadOnlySpan<byte>.Empty : line[(colon + 1)..];
+                if (!value.IsEmpty && value[0] == 32) value = value[1..];
+                if (key.SequenceEqual("event"u8)) _event = value.Length <= 80 ? Encoding.UTF8.GetString(value) : "";
+                if (key.SequenceEqual("data"u8))
+                {
+                    if (_hasData) Append(_data, "\n"u8, ref _eventTooLong);
+                    Append(_data, value, ref _eventTooLong);
+                    _hasData = true;
+                }
+            }
+            _line.SetLength(0);
+            _lineTooLong = false;
+        }
+
+        private void Inspect(ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.SequenceEqual("[DONE]"u8)) return;
+            try
+            {
+                if (JsonNode.Parse(bytes) is not JsonObject obj) { if (!sse) Failed = true; return; }
+                var kind = obj["type"] is JsonValue type && type.TryGetValue<string>(out var name) ? name : _event;
+                var response = sse && responses ? obj["response"] as JsonObject : obj;
+                if (kind == "error" || obj["error"] is JsonObject) Failed = true;
+                if (responses && sse)
+                {
+                    if (kind is not ("response.completed" or "response.incomplete" or "response.failed" or "error")) return;
+                    _terminal = true;
+                    if (kind == "response.failed") Failed = true;
+                }
+                if (responses && response?["status"] is JsonValue status && status.TryGetValue<string>(out var state) && state is "failed" or "cancelled") Failed = true;
+                if (response?["usage"] is JsonObject usage && ReadUsage(usage) is not null) Usage = usage;
+            }
+            catch (Exception e) when (e is System.Text.Json.JsonException or ArgumentException or InvalidOperationException)
+            { if (!sse) Failed = true; }
+        }
+
+        public void Complete()
+        {
+            if (sse)
+            {
+                // 未完成的 SSE 帧不作为用量证据。
+                if (responses && !_terminal) Failed = true;
+            }
+            else if (!_eventTooLong && _data.Length > 0)
+            {
+                ReadOnlySpan<byte> bytes = _data.GetBuffer().AsSpan(0, (int)_data.Length);
+                if (bytes.StartsWith(new byte[] { 239, 187, 191 })) bytes = bytes[3..];
+                Inspect(bytes);
+            }
+        }
+
+        public void Dispose() { _line.Dispose(); _data.Dispose(); }
     }
 }

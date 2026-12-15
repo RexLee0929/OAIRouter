@@ -42,18 +42,20 @@ public sealed class LogStore
     public void Warn(string scope, string text) => Add(LogLevel.Warn, scope, text);
     public void Error(string scope, string text) => Add(LogLevel.Error, scope, text);
 
-    public void Request(string route, string modelFrom, string modelTo, int status, long ms)
+    public void Request(string route, string modelFrom, string modelTo, int status, long ms, string usageNote = "")
     {
         var model = string.IsNullOrEmpty(modelTo) || modelTo == modelFrom
             ? modelFrom
             : $"{modelFrom} → {modelTo}";
-        var text = $"[{status}] {route,-8} {model,-28} {ms} ms";
-        Add(status >= 400 ? LogLevel.Warn : LogLevel.Info, "请求", text);
+        var text = $"[{status}] {route,-8} {model,-28} {ms} ms{(status == 499 ? " · 客户端已断开" : "")}{usageNote}";
+        Add(status >= 400 && status != 499 ? LogLevel.Warn : LogLevel.Info, "请求", text);
     }
 
     public void Add(LogLevel level, string scope, string text)
     {
-        text = _secret.Replace(text ?? "", "sk-***");
+        static string OneLine(string value) => string.Concat(value.Select(c => char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c));
+        text = OneLine(_secret.Replace(text ?? "", "sk-***"));
+        scope = OneLine(scope);
         if (text.Length > 300) text = text[..300] + "…";
 
         var item = new LogItem

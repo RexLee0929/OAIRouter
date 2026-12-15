@@ -433,7 +433,7 @@ internal static class Program
             typeof(MainWindow).GetMethod("OnGroupByTime", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, new object[] { window, new System.Windows.RoutedEventArgs() });
             since = (DateTime?)typeof(MainWindow).GetMethod("UsageSince", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null);
             var bucket = (System.Windows.Controls.ComboBox)window.FindName("BucketBox");
-            Check(range.Visibility == System.Windows.Visibility.Collapsed && bucket.Visibility == System.Windows.Visibility.Visible && since.HasValue && Math.Abs((DateTime.Now.AddDays(-7) - since.Value).TotalSeconds) < 5, "时间分组显示粒度并保留七天过滤");
+            Check(range.Visibility == System.Windows.Visibility.Visible && bucket.Visibility == System.Windows.Visibility.Visible && since.HasValue && Math.Abs((DateTime.Now.AddDays(-7) - since.Value).TotalSeconds) < 5, "时间分组显示范围与粒度，默认七天");
             window.AllowClose(); window.Close(); app.Shutdown();
             return 0;
         }

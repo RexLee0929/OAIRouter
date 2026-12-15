@@ -60,7 +60,7 @@ Check(detail == Describe(ctx, conflicting), "同一进程内诊断标识应稳�
 var nestedOnly = Describe(new DefaultHttpContext(), $"{{\"messages\":[{{\"conversationId\":\"{session}\",\"content\":\"private-prompt-never-log\"}}]}}");
 Check(!nestedOnly.Contains("conversation=") && !nestedOnly.Contains("private-prompt-never-log"), "不得扫描消息正文中的标识");
 Check(!detail.Contains(session) && !detail.Contains(requestId) && !detail.Contains("private-prompt-never-log"), "诊断不得泄露标识或正文");
-Check(Identify(ctx, conflicting).session == sessionHash, "冲突时不得静默改写既有会话识别策略");
+Check(Identify(ctx, conflicting) is { session: "", source: "conflict" }, "头部与正文矛盾时保留未知并标记冲突");
 Check(Describe(ctx, $"{{\"metadata\":{{\"conversationId\":\"{session}\"}}}}").Contains("conversation_agreement=same"), "相同会话来源应显示一致");
 
 var correlationMethod = typeof(ProxyService).GetMethod("DescribeCorrelation", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -137,6 +137,10 @@ Check(turn.trace.Length == 64 && turn.dialog.Length == 64 && !turn.missing && tu
 Check(!turn.trace.Contains(requestId) && !turn.dialog.Contains(requestId), "识别结果不能包含原始标识");
 var bodyOnly = Turn(new DefaultHttpContext(), $"{{\"metadata\":{{\"conversationId\":\"{session.Replace("-", "")}\",\"traceId\":\"{requestId}\",\"conversationRequestId\":\"{requestId.ToUpperInvariant()}\"}}}}");
 Check(bodyOnly == turn, "不同来源、大小写和 GUID 格式应产生相同摘要");
+var snakeBody = $"{{\"metadata\":{{\"conversation_id\":\"{session}\",\"trace_id\":\"{requestId}\",\"conversation_request_id\":\"{requestId}\"}}}}";
+Check(Turn(new DefaultHttpContext(), snakeBody) == turn && Identify(new DefaultHttpContext(), snakeBody).session == sessionHash, "原生请求元数据的蛇形字段与原字段归入同一会话和对话");
+Check(Identify(turnCtx, $"{{\"conversation_id\":\"{requestId}\"}}").session == "" && Turn(turnCtx, $"{{\"conversation_id\":\"{requestId}\"}}") == ("", "", false), "会话头与蛇形元数据冲突时不归组");
+Check(Turn(turnCtx, $"{{\"conversationId\":\"{session}\",\"conversation_id\":\"{session}\"}}") == ("", "", false), "同一位置重复别名不得作为关联证据");
 var traceOnly = Turn(turnCtx, $"{{\"traceId\":\"{requestId}\"}}");
 Check(traceOnly.trace == turn.trace, "同一追踪标识在不同来源应保持一致");
 foreach (var field in new[] { "traceId", "conversationRequestId" })
@@ -187,7 +191,10 @@ Check(sharedTrace.Count == 1 && sharedTrace[0].Dialogs.Count == 2, "同会话同
 Conserves(sharedTrace, 2);
 var separateTrace = Groups(Record("main", "t1", "d1"), Record("main", "t2", "d2"));
 Check(separateTrace.Count == 1 && separateTrace[0].Dialogs.Count == 2, "同会话不同 trace 的对话应分组");
-var associated = Groups(Record("main", "t1", "d1"), Record("aux", "t1", missing: true));
+var crossCandidate = Groups(Record("main", "t1", "d1"), Record("aux", "t1", missing: true));
+Check(crossCandidate.Count == 2 && crossCandidate.Single(g => g.Id == "aux").Dialogs.Single().Key.Contains("跨会话候选（未归并）"), "仅有相同 trace 不得跨窗口归并");
+Conserves(crossCandidate, 2);
+var associated = Groups(Record("main", "t1", "d1"), Record("main", "t1", missing: true));
 Check(associated.Count == 1 && associated[0].Id == "main" && associated[0].Dialogs.Single().Requests == 2 &&
     associated[0].Dialogs.Single().Key.Contains("推断"), "唯一同 trace 辅助请求应归并并标记推断");
 Conserves(associated, 2);
@@ -205,7 +212,7 @@ foreach (var ambiguous in new[]
     Conserves(ambiguous, ambiguous.Sum(g => g.Total.Requests));
 }
 var oldMain = Record("main", "t1", "d1", minute: -1);
-var recentAux = Record("aux", "t1", missing: true);
+var recentAux = Record("main", "t1", missing: true);
 var filtered = UsageStats.GroupSessions(statsConfig, stamp, new[] { oldMain, recentAux });
 Check(filtered.Count == 1 && filtered[0].Id == "main" && filtered[0].Total.Requests == 1 && filtered[0].Dialogs.Single().Key.Contains("推断"), "必须先利用历史关联再筛选时间");
 var externalHistory = UsageStats.GroupSessions(statsConfig, stamp, new[] { recentAux }, new[] { oldMain });
@@ -511,7 +518,75 @@ Check(returned == ErrorHandler.Body, "上游错误响应应原样返回");
 var errorLog = File.ReadAllText(log)[beforeError..] + File.ReadAllText(diagnosticLog)[beforeErrorDiagnostics..];
 foreach (var secret in new[] { ErrorHandler.Body, "secret-path-never-log", "secret-query-never-log", "secret-key-never-log" })
     Check(!errorLog.Contains(secret), "上游错误日志泄露敏感信息");
-Console.WriteLine("客户端识别和诊断测试通过");
+var protocolService = new ProxyService();
+var protocolCfg = new AppConfig { ExperimentalDiagnostics = true };
+protocolCfg.Routes.Add(new RouteRule { Prefix = "test", Upstream = "https://api.openai.com/v1", Mode = "responses" });
+protocolCfg.ModelMap.Add(new ModelMapping { Alias = "demo", Target = "actual" });
+var protocolHandler = new ProtocolHandler();
+using var protocolClient = new HttpClient(protocolHandler);
+typeof(ProxyService).GetField("_http", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(protocolService, protocolClient);
+async Task<(string Text, UsageRecord? Record)> Protocol(string path, string payload, string reply, string media = "application/json", string method = "POST")
+{
+    protocolHandler.Body = reply;
+    protocolHandler.Media = media;
+    var context = new DefaultHttpContext();
+    context.Request.Method = method;
+    context.Request.Path = path;
+    context.Request.ContentType = "application/json";
+    context.Request.Headers.Authorization = "Bearer protocol-synthetic";
+    context.Request.Headers.UserAgent = "WorkBuddy/5.13.1";
+    context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(payload));
+    context.Response.Body = new MemoryStream();
+    var before = syntheticItems.Count;
+    await (Task)handle.Invoke(protocolService, new object[] { context, protocolCfg })!;
+    return (Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray()), syntheticItems.Count == before + 1 ? syntheticItems[^1] : null);
+}
+var nativeRequest = $"{{\"model\":\"demo\",\"input\":\"synthetic\",\"metadata\":{{\"conversation_id\":\"{session}\",\"conversation_request_id\":\"{requestId}\"}}}}";
+const string nativeJson = "{\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":40,\"output_tokens\":7,\"input_tokens_details\":{\"cached_tokens\":8},\"output_tokens_details\":{\"reasoning_tokens\":3}}}";
+var native = await Protocol("/test/responses", nativeRequest, nativeJson);
+Check(native.Text == nativeJson && protocolHandler.Path == "/v1/responses" && protocolHandler.RequestBody.Contains("\"model\":\"actual\"") && protocolHandler.RequestBody.Contains("\"input\":\"synthetic\""), "原生 Responses 短路径仅映射模型，响应不作翻译");
+Check(native.Record is { HasUsage: true, Prompt: 40, Completion: 7, CacheRead: 8, Client: "workbuddy" } && native.Record.SessionId == sessionHash && native.Record.DialogId == turn.dialog, "原生非流式用量、缓存与会话识别正确且推理不重复计入");
+var nativeStream = "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"usage\"}\r\n\r\nevent: response.completed\r\ndata: {\"response\":\r\ndata: " + nativeJson + "}\r\n\r\n";
+var streamed = await Protocol("/test/v1/responses", nativeRequest, nativeStream, "text/event-stream");
+Check(streamed.Text == nativeStream && streamed.Record is { HasUsage: true, Prompt: 40, Completion: 7, Status: 200 }, "多行 CRLF SSE 终止事件计量并字节级透传");
+var incomplete = await Protocol("/test/v1/responses", nativeRequest, nativeStream[..^2], "text/event-stream");
+Check(incomplete.Record is { HasUsage: false, Status: 502 }, "截断 SSE 不把未结束事件当用量");
+var translated = await Protocol("/test/chat/completions", "{\"model\":\"demo\",\"messages\":[]}", nativeJson);
+Check(translated.Text.Contains("\"prompt_tokens\":40") && protocolHandler.Path == "/v1/responses" && translated.Record is { HasUsage: true, Prompt: 40, CacheRead: 8 }, "非流式协议转换没有丢用量");
+var translatedStream = await Protocol("/test/v1/chat/completions", "{\"model\":\"demo\",\"messages\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}", nativeStream, "text/event-stream");
+Check(translatedStream.Text.Contains("\"choices\":[],\"usage\":{\"prompt_tokens\":40") && translatedStream.Text.EndsWith("data: [DONE]\n\n") && translatedStream.Record is { HasUsage: true }, "转换流按 Chat 规范输出独立用量块");
+protocolCfg.Routes[0].Mode = "chat";
+const string requestStream = "{\"model\":\"demo\",\"stream\":true}";
+const string chatStream = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0}}\n\ndata: [DONE]\n\n";
+var zeroStream = await Protocol("/test/v1/chat/completions", requestStream, chatStream, "text/event-stream");
+Check(zeroStream.Text == chatStream && zeroStream.Record is { HasUsage: true, Prompt: 0, Completion: 0 } && protocolHandler.RequestBody.Contains("\"include_usage\":true"), "官方 Chat 请求补缺省用量开关并区分真实零");
+await Protocol("/test/v1/chat/completions", "{\"stream\":true,\"stream_options\":{\"include_usage\":false}}", chatStream, "text/event-stream");
+Check(protocolHandler.RequestBody.Contains("\"include_usage\":false"), "显式关闭用量请求必须保留");
+protocolCfg.Routes[0].Upstream = "http://127.0.0.1:1";
+var nested = await Protocol("/test/v1/chat/completions", requestStream, "{\"choices\":[{\"message\":{\"usage\":{\"prompt_tokens\":500,\"completion_tokens\":1}}}],\"usage\":{\"prompt_tokens\":5}}" );
+Check(nested.Record is { HasUsage: false, Prompt: 0, Completion: 0 } && !protocolHandler.RequestBody.Contains("stream_options"), "不从嵌套内容估算，不给兼容上游强加开关");
+var beforeList = protocolService.TotalRequests;
+var models = await Protocol("/test/v1/models", "", "{\"data\":[]}", method: "GET");
+Check(models.Record is null && protocolService.TotalRequests == beforeList && models.Text == "{\"data\":[]}", "模型列表不计入生成统计");
+UsageStats.Load();
+Check(syntheticItems[^1].HasUsage == false && syntheticItems.Any(r => r.HasUsage == true && r.Prompt == 0 && r.Completion == 0), "重读存储保留缺失和真实零");
+var csv = UsageStats.ExportCsv(protocolCfg);
+Check(csv.Contains("用量状态") && csv.Contains(",,,,,") && csv.Contains("\"已报告\"") && csv.Contains("\"未报告完整用量\""), "CSV 标识覆盖状态并将未知用量置空");
+Console.WriteLine("客户端识别、诊断、Chat/Responses 协议和用量统计测试通过");
+
+sealed class ProtocolHandler : HttpMessageHandler
+{
+    public string Body = "";
+    public string Media = "";
+    public string Path = "";
+    public string RequestBody = "";
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Path = request.RequestUri!.AbsolutePath;
+        RequestBody = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Body, Encoding.UTF8, Media) };
+    }
+}
 
 sealed class FlipStream(byte[] bytes, Action flip) : MemoryStream(bytes)
 {

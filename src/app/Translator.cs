@@ -286,14 +286,20 @@ public static class Translator
     public static JsonObject? MapUsage(JsonNode? u)
     {
         if (u is not JsonObject usage) return null;
-        var inp = usage["input_tokens"]?.GetValue<int?>() ?? 0;
-        var outp = usage["output_tokens"]?.GetValue<int?>() ?? 0;
-        return new JsonObject
+        var inp = ProxyService.TokenCount(usage["input_tokens"]);
+        var outp = ProxyService.TokenCount(usage["output_tokens"]);
+        if (inp is null || outp is null) return null;
+        var result = new JsonObject
         {
-            ["prompt_tokens"] = inp,
-            ["completion_tokens"] = outp,
-            ["total_tokens"] = usage["total_tokens"]?.GetValue<int?>() ?? inp + outp,
+            ["prompt_tokens"] = inp.Value,
+            ["completion_tokens"] = outp.Value,
+            ["total_tokens"] = inp.Value + outp.Value,
         };
+        if (usage["input_tokens_details"] is JsonObject input && ProxyService.TokenCount(input["cached_tokens"]) is long cached)
+            result["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = Math.Min(inp.Value, cached) };
+        if (usage["output_tokens_details"] is JsonObject output && ProxyService.TokenCount(output["reasoning_tokens"]) is long reasoning)
+            result["completion_tokens_details"] = new JsonObject { ["reasoning_tokens"] = Math.Min(outp.Value, reasoning) };
+        return result;
     }
 }
 
@@ -353,7 +359,11 @@ public sealed class SseTranslator
         await Send(Chunk(new JsonObject { ["role"] = "assistant", ["content"] = "" }));
     }
 
-    private async Task Send(JsonObject obj) => await _write($"data: {obj.ToJsonString()}\n\n");
+    private async Task Send(JsonObject obj)
+    {
+        if (_wantUsage && !obj.ContainsKey("usage") && obj["object"] is not null) obj["usage"] = null;
+        await _write($"data: {obj.ToJsonString()}\n\n");
+    }
 
     public async Task FeedAsync(string chunk)
     {
@@ -470,6 +480,7 @@ public sealed class SseTranslator
             case "response.incomplete":
                 {
                     var resp = evt["response"] as JsonObject ?? new JsonObject();
+                    Usage = resp["usage"] as JsonObject;
                     var status = Translator.Str(resp["status"]);
                     var incomplete = name == "response.incomplete" || status == "incomplete";
                     if ((status.Length > 0 && status != "completed" && status != "incomplete") ||
@@ -478,7 +489,6 @@ public sealed class SseTranslator
                         await SendError("上游响应未成功完成");
                         break;
                     }
-                    Usage = resp["usage"] as JsonObject;
                     var hasFn = (resp["output"] as JsonArray)?.Any(o => Translator.Str(o?["type"]) == "function_call") == true;
 
                     if (!_roleSent)
@@ -510,9 +520,14 @@ public sealed class SseTranslator
                     }
 
                     _finished = true;
-                    var fin = Chunk(new JsonObject(), incomplete ? "length" : hasFn || _toolIndex.Count > 0 ? "tool_calls" : "stop");
-                    if (_wantUsage && Translator.MapUsage(resp["usage"]) is { } usage) fin["usage"] = usage;
-                    await Send(fin);
+                    await Send(Chunk(new JsonObject(), incomplete ? "length" : hasFn || _toolIndex.Count > 0 ? "tool_calls" : "stop"));
+                    if (_wantUsage && Translator.MapUsage(Usage) is { } usage)
+                    {
+                        var usageChunk = Chunk(new JsonObject());
+                        usageChunk["choices"] = new JsonArray();
+                        usageChunk["usage"] = usage;
+                        await Send(usageChunk);
+                    }
                     await _write("data: [DONE]\n\n");
                     break;
                 }
@@ -520,6 +535,7 @@ public sealed class SseTranslator
             case "response.failed":
             case "error":
                 {
+                    if (evt["response"] is JsonObject response) Usage = response["usage"] as JsonObject;
                     var msg = Translator.Str(evt["response"]?["error"]?["message"]);
                     if (msg.Length == 0) msg = Translator.Str(evt["error"]?["message"]);
                     if (msg.Length == 0) msg = Translator.Str(evt["message"]);

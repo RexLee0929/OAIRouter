@@ -43,9 +43,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _homeMapping = CreateMappingView();
+        MappingCard.Child = _homeMapping;
+        PreviewKeyDown += (_, args) => HandleMappingEscape(args);
         DataContext = this;
 
-        Title = $"{Brand.Name}{(App.IsDev ? " Dev" : "")} {Brand.Version}";
+        Title = $"{Brand.Name} {Brand.Version}{(App.IsDev ? " Dev" : "")}";
         Icon = BrandIcon.Source;   // 取 ico 里最大的一帧，别让系统拿首帧去放大（规范 §二）
 
         // 规范尺寸 1280×820；小屏（1366×768）或高缩放下不能溢出工作区。
@@ -95,11 +98,13 @@ public partial class MainWindow : Window
         DiagnosticsHint.Text = $"实验诊断默认关闭；仅分析代理入站请求，不读取 WorkBuddy 日志。记录白名单结构及进程内关联摘要，请排查后关闭并谨慎分享日志：{LogStore.Instance.DiagnosticsFile}";
 
         BucketBox.ItemsSource = new[] { "15 分钟", "30 分钟", "01 小时", "06 小时", "12 小时", "24 小时" };
-        BucketBox.SelectedIndex = 5;
+        _group = Enum.TryParse<UsageGroup>(_cfg.UsageGrouping, out var group) && Enum.IsDefined(group) ? group : UsageGroup.Time;
+        BucketBox.SelectedIndex = _cfg.UsageBucketIndex is >= 0 and <= 5 ? _cfg.UsageBucketIndex : 5;
         UsageRangeBox.ItemsSource = new[] { "过去 1 小时", "过去 6 小时", "过去 12 小时", "过去 24 小时", "过去 3 天", "过去 7 天" };
-        UsageRangeBox.SelectedIndex = 5;
+        UsageRangeBox.SelectedIndex = _cfg.UsageRangeIndex is >= 0 and <= 5 ? _cfg.UsageRangeIndex : 5;
         UsageNameBox.ItemsSource = new[] { "模型别名", "实际名称" };
-        UsageNameBox.SelectedIndex = 0;
+        UsageNameBox.SelectedIndex = _cfg.UsageShowRealName ? 1 : 0;
+        _expandedSessions.UnionWith((_cfg.UsageExpandedGroups ?? Array.Empty<string>()).Where(id => id is { Length: > 0 and <= 512 }).Take(500));
         UpdateUsageModels();
 
         _cfg.Routes.CollectionChanged += OnCollectionChanged;
@@ -125,8 +130,8 @@ public partial class MainWindow : Window
         {
             _ready = true;
             UpdateStats();
+            SetStatTab(_cfg.ShowUsageOnStartup);
             RefreshUsage();
-            SetStatTab(usage: false);
             _statsTimer.Start();
 
             if (_startHidden) { HideToTray(silent: true); }
@@ -300,6 +305,7 @@ public partial class MainWindow : Window
             case "pricing": OpenPricing(); break;
             case "import": ImportConfig(); break;
             case "export": ExportConfig(); break;
+            case "repair-usage": RepairUsage(); break;
             case "reset-all": ResetAllData(); break;
             case "models": OpenModels(); break;
             case "reset-routes": ResetRules(); break;
@@ -577,17 +583,34 @@ public partial class MainWindow : Window
 
     private void OnToggleEditMap(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: ModelMapping map }) map.IsEditing = !map.IsEditing;
+        if (sender is not FrameworkElement { DataContext: ModelMapping map }) return;
+        if (map.IsEditing) { _mappingEdits.Remove(map); map.IsEditing = false; }
+        else { _mappingEdits[map] = (map.Alias, map.Target, map.Mode, false); map.IsEditing = true; }
+    }
+
+    private readonly Dictionary<ModelMapping, (string Alias, string Target, string Mode, bool New)> _mappingEdits = new();
+
+    private void CancelMappingEdit(ModelMapping map)
+    {
+        if (_mappingEdits.Remove(map, out var before))
+        {
+            if (before.New) _cfg.ModelMap.Remove(map);
+            else { map.Alias = before.Alias; map.Target = before.Target; map.Mode = before.Mode; }
+        }
+        map.IsEditing = false;
     }
 
     private void OnMapKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter || sender is not FrameworkElement { DataContext: ModelMapping { IsEditing: true } map }) return;
+        if (sender is not FrameworkElement { DataContext: ModelMapping { IsEditing: true } map }) return;
+        if (e.Key == Key.Escape) { CancelMappingEdit(map); e.Handled = true; return; }
+        if (e.Key != Key.Enter) return;
         if (e.OriginalSource is DependencyObject source)
         {
             for (var current = source; current != null && current != sender; current = VisualTreeHelper.GetParent(current))
                 if (current is ComboBox { IsDropDownOpen: true }) return;
         }
+        _mappingEdits.Remove(map);
         map.IsEditing = false;
         e.Handled = true;
     }
@@ -609,23 +632,185 @@ public partial class MainWindow : Window
             return;
         }
 
-        _cfg.ModelMap.Insert(0, new ModelMapping
+        var map = new ModelMapping
         {
             Alias = "alias" + (_cfg.ModelMap.Count + 1),
             Target = "gpt-6-luna",
             IsEditing = true,
-        });
+        };
+        _mappingEdits[map] = (map.Alias, map.Target, map.Mode, true);
+        _cfg.ModelMap.Insert(0, map);
         MapScroll.ScrollToTop();
     }
 
     private void OnRemoveMapRow(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: ModelMapping map }) _cfg.ModelMap.Remove(map);
+        if (sender is FrameworkElement { DataContext: ModelMapping map })
+        {
+            _mappingEdits.Remove(map);
+            _cfg.ModelMap.Remove(map);
+        }
+    }
+
+    private T UiResource<T>(string key) => (T)FindResource(key);
+
+    private void StyleSettingsWindow(Window window, UIElement content)
+    {
+        window.SetResourceReference(BackgroundProperty, "BgBrush");
+        window.SetResourceReference(ForegroundProperty, "TextBrush");
+        window.FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI");
+        window.UseLayoutRounding = true;
+        window.SnapsToDevicePixels = true;
+        window.ShowInTaskbar = false;
+        window.Content = new Border { Style = UiResource<Style>("Card"), Margin = new Thickness(14), Padding = new Thickness(12), Child = content };
+    }
+
+    private void RepairUsage()
+    {
+        try
+        {
+            var saved = UsageStats.ReadRepairs();
+            var preview = UsageStats.PreviewRepairs();
+            var panel = new StackPanel { Margin = new Thickness(20) };
+            panel.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Text = $"可补齐请求归属：{preview.Fixes.Count} 条\n待确认候选：{preview.Candidates} 条\n证据不足：{preview.Unknown} 条\n已保存的修正：{saved.Count} 条\n\n扫描当前载入的统计。只补齐原会话内的请求归属，不跨窗口自动归并，不修改原始统计或 Token。" });
+            var window = new Window { Owner = this, Title = "修复数据 · 预览", WindowStartupLocation = WindowStartupLocation.CenterOwner, Width = 480, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize };
+            StyleSettingsWindow(window, panel);
+            ((TextBlock)panel.Children[0]).Style = UiResource<Style>("Sub");
+            panel.Children.Insert(0, new TextBlock { Text = "历史统计修复", Style = UiResource<Style>("H1"), Margin = new Thickness(0, 0, 0, 10) });
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+            panel.Children.Add(actions);
+            void Add(string title, bool enabled, Action action)
+            {
+                var button = new Button { Content = title, IsEnabled = enabled, Style = UiResource<Style>(title == "应用修复" ? "PrimaryButton" : "GhostButton"), Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(6, 0, 0, 0) };
+                button.Click += (_, _) => { try { action(); window.Close(); } catch (Exception ex) { ErrorDialog.Report(window, "修复数据失败", ex.Message, null); } };
+                actions.Children.Add(button);
+            }
+            Add("应用修复", preview.Fixes.Count > 0, () =>
+            {
+                foreach (var pair in preview.Fixes) saved[pair.Key] = pair.Value;
+                UsageStats.SaveRepairs(saved);
+                UpdateStats();
+            });
+            Add("撤销全部修复", saved.Count > 0, () =>
+            {
+                // 此操作只移除修正，不触碰原始统计；按钮已明确标注撤销范围。
+                UsageStats.SaveRepairs(new());
+                UpdateStats();
+            });
+            Add("关闭", true, () => { });
+            window.ShowDialog();
+        }
+        catch (Exception ex) { ErrorDialog.Report(this, "修复数据失败", ex.Message, null); }
     }
 
     private void OpenPricing() => ShowToolWindow(() => new PricingWindow());
 
     private void OpenModels() => ShowToolWindow(() => new ModelsWindow());
+
+    private Grid _homeMapping = null!;
+    private Grid? _popupMapping;
+    private T MapControl<T>(string name) => (T)(_popupMapping ?? _homeMapping).FindName(name);
+    private Grid MapHeader => MapControl<Grid>("MapHeader");
+    private ScrollViewer MapHeaderScroll => MapControl<ScrollViewer>("MapHeaderScroll");
+    private ScrollViewer MapScroll => MapControl<ScrollViewer>("MapScroll");
+    private ItemsControl MapItems => MapControl<ItemsControl>("MapItems");
+    private TextBlock MapEmpty => MapControl<TextBlock>("MapEmpty");
+    private Button MapSortBtn => MapControl<Button>("MapSortBtn");
+    private Grid CreateMappingView() => (Grid)((DataTemplate)MappingCard.Resources["MappingEditorTemplate"]).LoadContent();
+
+    private void OnOpenMappingTable(object sender, RoutedEventArgs e)
+    {
+        var widths = MapHeader.ColumnDefinitions.Select(c => c.Width).ToArray();
+        var sort = MapSortBtn.Content;
+        var content = CreateMappingView();
+        _popupMapping = content;
+        try
+        {
+            MapItems.ItemsSource = _cfg.ModelMap;
+            MapEmpty.Visibility = _cfg.ModelMap.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            MapSortBtn.Content = sort;
+            ((Button)content.FindName("OpenMappingButton")).Visibility = Visibility.Collapsed;
+            for (int i = 0; i < widths.Length; i++) MapHeader.ColumnDefinitions[i].Width = widths[i];
+            ShowToolWindow(() =>
+            {
+                var area = SystemParameters.WorkArea;
+                var window = new Window { Title = "模型映射", MinWidth = 460, MinHeight = 150, MaxWidth = area.Width, MaxHeight = area.Height, SizeToContent = SizeToContent.WidthAndHeight, WindowStartupLocation = WindowStartupLocation.CenterOwner, DataContext = DataContext };
+                if (_cfg.MappingWindowBounds is { Length: 4 } bounds && bounds.All(double.IsFinite) && bounds[2] > 0 && bounds[3] > 0)
+                {
+                    window.SizeToContent = SizeToContent.Manual;
+                    window.Width = Math.Clamp(bounds[2], window.MinWidth, Math.Max(window.MinWidth, area.Width));
+                    window.Height = Math.Clamp(bounds[3], window.MinHeight, Math.Max(window.MinHeight, area.Height));
+                    var visible = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+                    var saved = new Rect(bounds[0], bounds[1], window.Width, window.Height);
+                    if (visible.Contains(saved))
+                    {
+                        window.WindowStartupLocation = WindowStartupLocation.Manual;
+                        window.Left = bounds[0];
+                        window.Top = bounds[1];
+                    }
+                }
+                window.Closing += (_, _) =>
+                {
+                    var rect = window.RestoreBounds;
+                    if (!rect.IsEmpty && rect.Width > 0 && rect.Height > 0)
+                        _cfg.MappingWindowBounds = [rect.Left, rect.Top, rect.Width, rect.Height];
+                };
+                StyleSettingsWindow(window, content);
+                window.PreviewKeyDown += (_, args) => HandleMappingEscape(args);
+                window.Closed += (_, _) => ((Border)window.Content).Child = null;
+                return window;
+            });
+        }
+        finally
+        {
+            _popupMapping = null;
+            MapEmpty.Visibility = _cfg.ModelMap.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            MapSortBtn.Content = _mapAsc ? "别名 ↓" : "别名 ↑";
+            if (_cfg.MapColumnWidths is { Length: 3 } savedWidths)
+                for (int i = 0; i < 3; i++)
+                    if (double.IsFinite(savedWidths[i])) MapHeader.ColumnDefinitions[i].Width = new GridLength(Math.Clamp(savedWidths[i], 50, 2000));
+        }
+    }
+
+    private void HandleMappingEscape(KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || _mappingEdits.Count == 0) return;
+        foreach (var map in _mappingEdits.Keys.ToArray()) CancelMappingEdit(map);
+        e.Handled = true;
+    }
+
+    private void ObsoleteMappingTable()
+    {
+        ShowToolWindow(() =>
+        {
+            var table = new DataGrid { ItemsSource = new System.Windows.Data.ListCollectionView(_cfg.ModelMap), AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false, Margin = new Thickness(16) };
+            table.Columns.Add(new DataGridTextColumn { Header = "模型别名", Binding = new System.Windows.Data.Binding(nameof(ModelMapping.Alias)), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+            table.Columns.Add(new DataGridTextColumn { Header = "上游模型", Binding = new System.Windows.Data.Binding(nameof(ModelMapping.Target)), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+            table.Columns.Add(new DataGridComboBoxColumn { Header = "模式", ItemsSource = new[] { "跟随路由", "responses", "chat", "rewrite" }, SelectedItemBinding = new System.Windows.Data.Binding(nameof(ModelMapping.ModeDisplay)), Width = 145 });
+            table.Margin = new Thickness(0, 10, 0, 0);
+            table.Background = UiResource<System.Windows.Media.Brush>("CardBrush");
+            table.AlternatingRowBackground = UiResource<System.Windows.Media.Brush>("SoftGrayBrush");
+            table.BorderThickness = new Thickness(0);
+            table.GridLinesVisibility = DataGridGridLinesVisibility.Horizontal;
+            table.HorizontalGridLinesBrush = UiResource<System.Windows.Media.Brush>("LineBrush");
+            table.HeadersVisibility = DataGridHeadersVisibility.Column;
+            table.MinRowHeight = 28;
+            var header = new Style(typeof(System.Windows.Controls.Primitives.DataGridColumnHeader));
+            header.Setters.Add(new Setter(BackgroundProperty, UiResource<System.Windows.Media.Brush>("StatusBgBrush")));
+            header.Setters.Add(new Setter(ForegroundProperty, UiResource<System.Windows.Media.Brush>("SubBrush")));
+            header.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 6, 8, 6)));
+            table.ColumnHeaderStyle = header;
+            var layout = new DockPanel();
+            var title = new TextBlock { Text = "模型映射", Style = UiResource<Style>("H1") };
+            DockPanel.SetDock(title, Dock.Top);
+            layout.Children.Add(title);
+            layout.Children.Add(table);
+            var window = new Window { Title = "模型映射", Width = 840, Height = 520, MinWidth = 520, MinHeight = 300 };
+            StyleSettingsWindow(window, layout);
+            window.Closing += (_, _) => { table.CommitEdit(DataGridEditingUnit.Cell, true); table.CommitEdit(DataGridEditingUnit.Row, true); };
+            return window;
+        });
+    }
 
     /// <summary>设置类窗口：关闭后统一保存配置并刷新统计。</summary>
     private void ShowToolWindow(Func<Window> create)
@@ -847,6 +1032,11 @@ public partial class MainWindow : Window
     {
         UsagePanel.Visibility = usage ? Visibility.Visible : Visibility.Collapsed;
         OverviewPanel.Visibility = usage ? Visibility.Collapsed : Visibility.Visible;
+        if (_ready && _cfg.ShowUsageOnStartup != usage)
+        {
+            _cfg.ShowUsageOnStartup = usage;
+            QueueSave();
+        }
 
         var accent = (Brush)FindResource("AccentBrush");
         var soft = (Brush)FindResource("AccentSoftBrush");
@@ -862,7 +1052,7 @@ public partial class MainWindow : Window
         MarkGroupButton(GroupSession, _group == UsageGroup.Session);
         MarkGroupButton(GroupTime, _group == UsageGroup.Time);
         BucketBox.Visibility = _group == UsageGroup.Time ? Visibility.Visible : Visibility.Collapsed;
-        UsageRangeBox.Visibility = _group == UsageGroup.Time ? Visibility.Collapsed : Visibility.Visible;
+        UsageRangeBox.Visibility = Visibility.Visible;
     }
 
     private void MarkGroupButton(Button button, bool active)
@@ -889,6 +1079,9 @@ public partial class MainWindow : Window
             4 => TimeSpan.FromHours(12),
             _ => TimeSpan.FromDays(1),
         };
+        if (!_ready) return;
+        _cfg.UsageBucketIndex = BucketBox.SelectedIndex;
+        QueueSave();
         RefreshUsage();
         UsageScroll.ScrollToTop();
     }
@@ -896,17 +1089,17 @@ public partial class MainWindow : Window
     private void SwitchGroup(UsageGroup group)
     {
         _group = group;
-        MarkGroupButton(GroupModel, group == UsageGroup.Model);
-        MarkGroupButton(GroupRoute, group == UsageGroup.Route);
-        MarkGroupButton(GroupSession, group == UsageGroup.Session);
-        MarkGroupButton(GroupTime, group == UsageGroup.Time);
-        BucketBox.Visibility = group == UsageGroup.Time ? Visibility.Visible : Visibility.Collapsed;
-        UsageRangeBox.Visibility = _group == UsageGroup.Time ? Visibility.Collapsed : Visibility.Visible;
+        SetStatTab(UsagePanel.Visibility == Visibility.Visible);
+        if (_ready)
+        {
+            _cfg.UsageGrouping = group.ToString();
+            QueueSave();
+        }
         RefreshUsage();
         UsageScroll.ScrollToTop();
     }
 
-    private DateTime? UsageSince() => _group == UsageGroup.Time ? DateTime.Now.AddDays(-7) : UsageRangeBox.SelectedIndex switch
+    private DateTime? UsageSince() => UsageRangeBox.SelectedIndex switch
     {
         0 => DateTime.Now.AddHours(-1),
         1 => DateTime.Now.AddHours(-6),
@@ -923,23 +1116,33 @@ public partial class MainWindow : Window
     private void UpdateUsageModels()
     {
         if (UsageModelBox is null || UsageRangeBox is null || UsageNameBox is null) return;
-        var selected = UsageModel;
+        var selected = UsageRealName ? _cfg.UsageTargetFilter : _cfg.UsageAliasFilter;
+        var models = UsageStats.FilterModels(UsageSince(), UsageRealName);
+        // 当前范围无该模型时保留显式筛选：显示空结果，而不是悄悄切成全部模型。
+        if (!string.IsNullOrEmpty(selected) && !models.Contains(selected, StringComparer.Ordinal)) models.Add(selected);
+        var choices = new[] { "全部模型" }.Concat(models).ToList();
         _updatingUsageModels = true;
-        UsageModelBox.ItemsSource = new[] { "全部模型" }.Concat(UsageStats.FilterModels(UsageSince(), UsageRealName)).ToList();
-        UsageModelBox.SelectedItem = selected ?? "全部模型";
-        if (UsageModelBox.SelectedIndex < 0) UsageModelBox.SelectedIndex = 0;
-        _updatingUsageModels = false;
+        try
+        {
+            if (UsageModelBox.ItemsSource is not IEnumerable<string> current || !current.SequenceEqual(choices))
+                UsageModelBox.ItemsSource = choices;
+            UsageModelBox.SelectedIndex = string.IsNullOrEmpty(selected) ? 0 : models.IndexOf(selected) + 1;
+        }
+        finally { _updatingUsageModels = false; }
     }
     private void OnUsageModelChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_ready || _updatingUsageModels) return;
+        if (!_ready || _updatingUsageModels || UsageModelBox.SelectedIndex < 0) return;
+        if (UsageRealName) _cfg.UsageTargetFilter = UsageModel ?? "";
+        else _cfg.UsageAliasFilter = UsageModel ?? "";
+        QueueSave();
         RefreshUsage();
     }
     private void OnUsageNameChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_ready) return;
-        UsageModelBox.SelectedIndex = 0;
-        UpdateUsageModels();
+        if (!_ready || UsageNameBox.SelectedIndex < 0) return;
+        _cfg.UsageShowRealName = UsageRealName;
+        QueueSave();
         RefreshUsage();
     }
     private void OnUsageColumnDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
@@ -957,8 +1160,9 @@ public partial class MainWindow : Window
 
     private void OnUsageRangeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_ready) return;
-        UpdateUsageModels();
+        if (!_ready || UsageRangeBox.SelectedIndex < 0) return;
+        _cfg.UsageRangeIndex = UsageRangeBox.SelectedIndex;
+        QueueSave();
         RefreshUsage();
         UsageScroll.ScrollToTop();
     }
@@ -996,7 +1200,13 @@ public partial class MainWindow : Window
     private void OnToggleSession(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: SessionDisplayRow { IsParent: true } row }) return;
-        if (!_expandedSessions.Add(row.SessionId)) _expandedSessions.Remove(row.SessionId);
+        if (!_expandedSessions.Remove(row.SessionId))
+        {
+            if (_expandedSessions.Count >= 500) _expandedSessions.Remove(_expandedSessions.First());
+            _expandedSessions.Add(row.SessionId);
+        }
+        _cfg.UsageExpandedGroups = _expandedSessions.ToArray();
+        QueueSave();
         RefreshUsage();
     }
 
@@ -1040,7 +1250,12 @@ public partial class MainWindow : Window
 
         var cost = rows.Sum(r => r.Cost);
         var money = cost > 0 ? $" · {UsageStats.Money(cost)}" : "";
-        UsageSummary.Text = $"{rows.Sum(r => r.Requests)} 次 · 输入 {rows.Sum(r => r.Prompt):N0} · 输出 {rows.Sum(r => r.Completion):N0}{money}";
+        var requests = rows.Sum(r => r.Requests);
+        var missing = rows.Sum(r => r.MissingUsage);
+        var legacyUnknown = rows.Sum(r => r.LegacyUnknownUsage);
+        var unknown = missing + legacyUnknown;
+        var coverage = (missing > 0 ? $" · {missing} 次未报告用量" : "") + (legacyUnknown > 0 ? $" · {legacyUnknown} 次旧用量未知" : "");
+        UsageSummary.Text = $"{requests} 次 · 输入 {UsageRow.TokenText(rows.Sum(r => r.Prompt), requests, unknown)} · 输出 {UsageRow.TokenText(rows.Sum(r => r.Completion), requests, unknown)}{money}{coverage}";
     }
 
     private void OnClearLog(object sender, RoutedEventArgs e)
@@ -1193,7 +1408,7 @@ public partial class MainWindow : Window
             _tray = new Forms.NotifyIcon
             {
                 Icon = BrandIcon.DrawingIcon(size),
-                Text = $"{Brand.Name}{(App.IsDev ? " Dev" : "")} {Brand.Version}",
+                Text = $"{Brand.Name} {Brand.Version}{(App.IsDev ? " Dev" : "")}",
                 Visible = true,
             };
 
@@ -1277,6 +1492,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_saveTimer.IsEnabled)
+        {
+            _saveTimer.Stop();
+            ConfigStore.Save(_cfg);
+        }
         UsageStats.Changed -= OnUsageChanged;
         _statsTimer.Stop();
         _tray?.Dispose();

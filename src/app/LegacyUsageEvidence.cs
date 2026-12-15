@@ -111,16 +111,19 @@ public static class LegacyUsageEvidence
         return fields.TryGetValue(key, out var text) && long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value >= 0;
     }
 
-    private static UsageRecord Copy(UsageRecord r, Evidence? evidence) => new()
+    internal static UsageRecord WithRepair(UsageRecord r, string session, string dialog) => Copy(r, null, session, dialog);
+
+    private static UsageRecord Copy(UsageRecord r, Evidence? evidence, string? session = null, string? dialog = null) => new()
     {
-        Time = r.Time, StartedAt = r.StartedAt, SessionId = r.SessionId, Client = r.Client,
-        TraceId = r.TraceId, DialogId = r.DialogId, DialogIdMissing = r.DialogIdMissing,
+        Time = r.Time, StartedAt = r.StartedAt, SessionId = session ?? r.SessionId, Client = r.Client,
+        TraceId = r.TraceId, DialogId = dialog ?? r.DialogId, DialogIdMissing = dialog is null && r.DialogIdMissing,
         CorrelationSessionId = r.CorrelationSessionId, ParentSessionId = r.ParentSessionId,
         RequestId = r.RequestId, RootRequestId = r.RootRequestId, CorrelationInvalid = r.CorrelationInvalid,
         LegacyDiagnostic = r.LegacyDiagnostic || evidence is not null,
         DiagnosticTraceId = evidence?.Trace ?? r.DiagnosticTraceId,
         DiagnosticDialogId = evidence?.Request ?? r.DiagnosticDialogId,
-        DiagnosticTokensUnknown = evidence?.TokensUnknown ?? r.DiagnosticTokensUnknown,
+        DiagnosticTokensUnknown = r.HasUsage == false || (evidence?.TokensUnknown ?? r.DiagnosticTokensUnknown),
+        HasUsage = r.HasUsage,
         DiagnosticAssociationCandidate = evidence is null ? r.DiagnosticAssociationCandidate :
             evidence.Request.Length == 0 && evidence.RequestPresent &&
             string.IsNullOrWhiteSpace(r.TraceId) && string.IsNullOrWhiteSpace(r.DialogId) && !r.DialogIdMissing,

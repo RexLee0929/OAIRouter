@@ -219,6 +219,7 @@ namespace OAIRouterSetup
             string name = Path.GetFileName(filePath);
             if (name.Equals("config.json", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("usage.jsonl", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("usage-repairs.json", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("error.log", StringComparison.OrdinalIgnoreCase))
                 return true;
 
@@ -810,6 +811,7 @@ namespace OAIRouterSetup
                 if (Directory.Exists(Path.Combine(dir, "backups"))) kept.Add("backups/");
                 if (Directory.Exists(Path.Combine(dir, "logs"))) kept.Add("logs/");
                 if (File.Exists(Path.Combine(dir, "usage.jsonl"))) kept.Add("usage.jsonl");
+                if (File.Exists(Path.Combine(dir, "usage-repairs.json"))) kept.Add("usage-repairs.json");
                 if (File.Exists(Path.Combine(dir, "error.log"))) kept.Add("error.log");
                 return kept.Count > 0 ? string.Join("、", kept.ToArray()) : "（未发现个人数据）";
             }

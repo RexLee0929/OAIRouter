@@ -147,7 +147,16 @@ public sealed class AppConfig
     public bool ExperimentalDiagnostics { get; set; }
     public string WorkBuddyLogPath { get; set; } = "";
     public double[] RouteColumnWidths { get; set; } = { 88, 104, 180, 110, 82 };
+    public double[]? MappingWindowBounds { get; set; }
     public double[] MapColumnWidths { get; set; } = { 150, 150, 106 };
+    public bool ShowUsageOnStartup { get; set; }
+    public string UsageGrouping { get; set; } = nameof(UsageGroup.Time);
+    public int UsageBucketIndex { get; set; } = 5;
+    public int UsageRangeIndex { get; set; } = 5;
+    public bool UsageShowRealName { get; set; }
+    public string UsageAliasFilter { get; set; } = "";
+    public string UsageTargetFilter { get; set; } = "";
+    public string[] UsageExpandedGroups { get; set; } = Array.Empty<string>();
     public double[] UsageColumnWidths { get; set; } = { 220, 130, 150, 55, 75, 75, 80 };
     public ObservableCollection<RouteRule> Routes { get; set; } = new();
     public ObservableCollection<ModelMapping> ModelMap { get; set; } = new();

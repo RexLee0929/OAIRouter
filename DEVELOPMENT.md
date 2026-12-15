@@ -40,9 +40,11 @@ dotnet build src/installer -c Release
 
 - **加一个配置项**：`Config.cs` 加字段与默认值 → 在使用处读取 → 导入窗口的设置勾选列表与导入逻辑同步补上（共四处，漏一处导入导出就对不上）。
 - **加一个菜单项**：`AppMenu.cs` 的菜单数据与图标 → `MainWindow.xaml.cs` 的 command 分发。快捷键在 `MainWindow` 的 `PreviewKeyDown`。
-- **加一种转发模式**：`ProxyService.cs` 的模式分派 → `Translator.cs` 的翻译实现 → 上游配置与映射行的模式下拉数据源。
+- **加一种转发模式**：`ProxyService.cs` 的模式分派与端点识别 → `Translator.cs` 的翻译实现 → 上游配置与映射行的模式下拉数据源。原生端点和翻译端点走不同分支，统计口径以「生成请求」为准。
+- **改用量解析**：`ProxyService` 的 `TokenCount` / `ReadUsage` / `UsageSniffer` 与 `Translator.MapUsage` 必须同时改；缓存读、写要夹取到输入 token，SSE 只认完整帧，未报告与未知用量通过 `UsageRecord.HasUsage` 区分。不要让统计解析影响字节级转发。
 - **改上游认证或余额查询**：同时检查 `UpstreamSettingsWindow.cs`、`SecretProtection.cs`、`ProxyService.CopyAuth` 和 `PriceSyncWindow`；凭据迁移、地址校验及同源限制须一并验证。
-- **改会话统计或导出**：检查 `ProxyService` 的入站标识提取与进程内 HMAC、`UsageStats` 的父子关联和冲突处理、`LegacyUsageEvidence` 的只读历史推断，以及 `MainWindow` 的时间、模型筛选和 CSV 导出。验证缺失、冲突、跨进程与旧数据场景；请求标识不是已证实的用户轮次。
+- **改会话统计或导出**：检查 `ProxyService` 的入站标识提取与进程内 HMAC、`UsageStats` 的父子关联和冲突处理与 `usage-repairs.json`、`LegacyUsageEvidence` 的只读历史推断，以及 `MainWindow` 的时间、模型筛选、展开状态持久化和 CSV 导出。验证缺失、冲突、跨进程、跨窗口候选与旧数据场景；请求标识不是已证实的用户轮次。
+- **增加程序目录里的运行数据**：除了 `ConfigStore` 与清理逻辑，还要检查 `tools/build.py` 的 `SKIP_NAMES`，避免本地生成的文件被打进 payload；同时确认它是否随配置导出或「重置程序数据」一起处理。
 - **改配色**：语义色固定在 `Accent.cs`（错误红 / 警告橙黄），强调色由 `app.ico` 主色 HSL 分桶派生，换图标整套界面跟着换——别把具体色值写死在别处。
 
 ## 图标与配色
@@ -61,13 +63,13 @@ python tools/sync_icon.py    # 把品牌目录的 ico 拷进项目
 src/
   version.props     版本与作者信息（唯一来源）
   app/              主程序（WPF + Kestrel，net10.0-windows，自包含单文件）
-    ProxyService.cs   核心代理：前缀路由、三种模式、SSE 流转发、请求计数
-    Translator.cs     Chat Completions <-> Responses 请求/响应/SSE 翻译
-    MainWindow.*      主界面（服务、统计、路由、映射、日志五块）
+    ProxyService.cs   核心代理：前缀路由、三种模式、原生 /responses、SSE 流转发、生成请求计数与用量嗅探
+    Translator.cs     Chat Completions <-> Responses 请求/响应/SSE 翻译与用量字段映射
+    MainWindow.*      主界面（服务、统计、路由、映射、日志五块）+ 映射表 / 修复数据弹窗
     AppMenu.cs        菜单数据（五菜单，图标为内联 Path）
     Config.cs         配置模型与存取（config.json、启动备份 10 份、种子数据）
-    UsageStats.cs     用量记录、会话分组、CSV 导出与计价引擎
-    LegacyUsageEvidence.cs  从已有诊断记录只读补充历史关联证据
+    UsageStats.cs     用量记录、会话分组、usage-repairs.json 修正、用量状态、CSV 导出与计价引擎
+    LegacyUsageEvidence.cs  从已有诊断记录只读补充历史关联证据与修复候选
     WorkBuddyLogEvidence.cs  客户端日志解析器，仅用于独立测试，运行界面不读取客户端日志
     UpstreamSettingsWindow.cs  上游、余额与密钥配置
     SecretProtection.cs  Windows DPAPI 凭据加密与解密
@@ -111,6 +113,8 @@ dotnet run --project src/app -c Release -- --test-icons
 `--render <目录>` 也会先执行同一图标断言，再输出关于、导入、错误窗口截图。图标自检失败会返回退出码 1。
 
 主窗口核心链路仍需单独验证：启动服务 → 客户端发一条流式请求 → 看概览与用量 → 停止服务。
+
+改过统计或界面后还要手工过一遍：在「模型映射」点「打开映射表」编辑一行，确认主页面同步变化；在「数据 → 修复数据」看预览计数，应用后再撤销，确认明细与 CSV 都跟着变；切换分组、时间范围和模型筛选后重启程序，确认上次选择被恢复；导出 CSV 检查「用量状态」列和未知用量的空值。可选时间范围对全部分组生效，时间桶只出现在时间分组。
 
 安装器界面用离屏截图确认：
 

@@ -80,6 +80,7 @@ public static class AppMenu
                 MenuItemData.Of("导入配置…", "import", "folder"),
                 MenuItemData.Of("导出配置…", "export", "copy"),
                 MenuItemData.Sep(),
+                MenuItemData.Of("修复数据", "repair-usage", ""),
                 MenuItemData.Of("重置程序数据", "reset-all", "close"),
             },
         },

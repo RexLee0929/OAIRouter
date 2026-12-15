@@ -26,8 +26,10 @@ internal static class Program
     {
         try
         {
+            var testDirectory = System.IO.Directory.CreateTempSubdirectory("OAIRouter-GuiIsolation-").FullName;
+            AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", testDirectory);
             typeof(App).GetProperty("IsDev")!.SetValue(null, true);
-            Check(App.IsDev && ConfigStore.Dir.StartsWith(AppContext.BaseDirectory, StringComparison.OrdinalIgnoreCase), "dev 数据位于独立测试目录");
+            Check(App.IsDev && System.IO.Path.GetFullPath(ConfigStore.Dir) == System.IO.Path.Combine(testDirectory, "dev-data"), "dev 数据位于全新测试目录");
             var app = new System.Windows.Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/OAIRouter;component/Theme.xaml", UriKind.Relative) });
             app.Resources["BoolToVis"] = new BoolToVis();
@@ -59,7 +61,7 @@ internal static class Program
             Check(unassociated.Any(g => g.Id == syntheticChild) && !unassociated.Any(g => g.Id == syntheticRoot), "非空旧路径在启动及刷新后不参与会话关联");
             items.Clear();
             items.Add(new UsageRecord { Time = now, StartedAt = now, Client = "workbuddy", Model = "alias-one", Target = "real-one", SessionId = new string('a', 64), TraceId = "trace", DialogId = "dialog", Prompt = 10, Completion = 3 });
-            items.Add(new UsageRecord { Time = now, StartedAt = now, Client = "workbuddy", Model = "alias-one", Target = "real-one", SessionId = new string('b', 64), TraceId = "trace", DialogIdMissing = true, Prompt = 10, Completion = 3 });
+            items.Add(new UsageRecord { Time = now, StartedAt = now, Client = "workbuddy", Model = "alias-one", Target = "real-one", SessionId = new string('a', 64), TraceId = "trace", DialogIdMissing = true, Prompt = 10, Completion = 3 });
             Check(window.FindName("WorkBuddyLogHint") == null && !Desc<Button>(window).Any(b => Equals(b.Content, "选择 WorkBuddy 日志") || Equals(b.Content, "清除选择")), "界面不存在 WorkBuddy 日志选择入口");
             Check(typeof(MainWindow).GetMethod("RefreshWorkBuddyLogAsync", BindingFlags.NonPublic | BindingFlags.Instance) == null, "不存在 WorkBuddy 日志刷新处理器");
             Invoke("SetStatTab", true); Invoke("OnGroupBySession", window, new RoutedEventArgs()); window.UpdateLayout();
@@ -157,16 +159,20 @@ internal static class Program
             Check(range.IsVisible && !bucket.IsVisible, "会话分组仅显示范围选择");
             Check(range.Items.Cast<string>().SequenceEqual(new[] { "过去 1 小时", "过去 6 小时", "过去 12 小时", "过去 24 小时", "过去 3 天", "过去 7 天" }), "其他视图保留原范围选项");
             range.SelectedIndex = 0; Layout();
-            var rangePosition = range.TranslatePoint(new Point(0, 0), panel);
+            Check(range.IsVisible && range.SelectedIndex == 0, "可选择过去一小时");
             items.Add(new UsageRecord { Time = now.AddDays(-2), StartedAt = now.AddDays(-2), Client = "workbuddy", Model = "within-seven", SessionId = "within-seven", Prompt = 1 });
             items.Add(new UsageRecord { Time = now.AddDays(-8), StartedAt = now.AddDays(-8), Client = "workbuddy", Model = "outside-seven", SessionId = "outside-seven", Prompt = 1 });
             Invoke("OnGroupByTime", window, new RoutedEventArgs()); Layout();
-            Check(bucket.IsVisible && !range.IsVisible, "时间分组仅显示粒度选择");
-            Check(Math.Abs(bucket.TranslatePoint(new Point(0, 0), panel).X - rangePosition.X) < 1, "粒度选择占据原范围选择位置");
+            Check(bucket.IsVisible && range.IsVisible, "时间分组同时显示粒度和范围选择");
             Check(bucket.Items.Cast<string>().SequenceEqual(new[] { "15 分钟", "30 分钟", "01 小时", "06 小时", "12 小时", "24 小时" }), "时间粒度选项完整且顺序正确");
             var modelBox = (ComboBox)window.FindName("UsageModelBox");
-            Check(modelBox.Items.Cast<string>().Contains("within-seven") && !modelBox.Items.Cast<string>().Contains("outside-seven"), "时间视图模型筛选固定最近七天，不受其他视图范围影响");
-            Check(summary.Text.Contains("21 次"), "时间视图统计仅包含最近七天记录");
+            Check(!modelBox.Items.Cast<string>().Contains("within-seven") && summary.Text.Contains("20 次"), "时间视图遵循同一范围筛选");
+            range.SelectedIndex = 5; Layout();
+            Check(modelBox.Items.Cast<string>().Contains("within-seven") && !modelBox.Items.Cast<string>().Contains("outside-seven") && summary.Text.Contains("21 次"), "最近七天范围同步作用于列表和模型选项");
+            modelBox.SelectedItem = "within-seven";
+            range.SelectedIndex = 0; Layout();
+            Check(Equals(modelBox.SelectedItem, "within-seven") && summary.Text.StartsWith("0 次"), "范围内无已选模型时不扩大到全部模型");
+            modelBox.SelectedIndex = 0;
             var expectedBuckets = new[] { TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(30), TimeSpan.FromHours(1), TimeSpan.FromHours(6), TimeSpan.FromHours(12), TimeSpan.FromHours(24) };
             for (int i = 0; i < expectedBuckets.Length; i++)
             {
@@ -185,6 +191,32 @@ internal static class Program
             Invoke("OnGroupBySession", window, new RoutedEventArgs()); Layout();
             Check(control.IsVisible && control.Items.Count == 1, "切回会话分组仍为收起状态");
             CheckHeights("切回会话分组后");
+            items.Add(new UsageRecord { Time = now, StartedAt = now, Client = "workbuddy", SessionId = new string('c', 64), DialogId = "reported-zero", Model = "remember-alias", Target = "remember-real", HasUsage = true });
+            items.Add(new UsageRecord { Time = now, StartedAt = now, Client = "workbuddy", SessionId = new string('c', 64), DialogId = "unknown-usage", Model = "remember-alias", Target = "remember-real", HasUsage = false });
+            Invoke("RefreshUsage"); Layout();
+            modelBox.SelectedItem = "remember-alias";
+            nameBox.SelectedIndex = 1;
+            modelBox.SelectedItem = "remember-real";
+            range.SelectedIndex = 1;
+            bucket.SelectedIndex = 2; Layout();
+            ToggleParent();
+            Check(control.Items.Count == 3 && summary.Text.Contains("1 次未报告用量") && summary.Text.Contains("输入 0 *"), "真实零和用量缺失的混合汇总使用部分覆盖标记");
+            var thumb = Desc<System.Windows.Controls.Primitives.Thumb>(header).First(t => Grid.GetColumn(t) == 0);
+            var originalWidth = header.ColumnDefinitions[0].Width.Value;
+            Invoke("OnUsageColumnDrag", thumb, new System.Windows.Controls.Primitives.DragDeltaEventArgs(23, 0));
+            var expectedWidth = header.ColumnDefinitions[0].Width.Value;
+            Check(expectedWidth > originalWidth, "保存前列宽已变更");
+            window.AllowClose(); window.Close();
+            var saved = ConfigStore.Load();
+            Check(saved.ShowUsageOnStartup && saved.UsageGrouping == "Session" && saved.UsageRangeIndex == 1 && saved.UsageBucketIndex == 2 && saved.UsageShowRealName && saved.UsageAliasFilter == "remember-alias" && saved.UsageTargetFilter == "remember-real", "退出保存标签、分组、范围、粒度和两种模型筛选");
+            typeof(App).GetProperty("Config")!.SetValue(null, saved);
+            window = new MainWindow(); window.Show(); Layout();
+            Check(((Grid)window.FindName("UsagePanel")).IsVisible && ((TextBlock)window.FindName("UsageTitleHeader")).Text == "会话" && ((ItemsControl)window.FindName("SessionUsageItems")).Items.Count == 3, "重开恢复统计标签、会话分组和展开项");
+            var restoredNameBox = (ComboBox)window.FindName("UsageNameBox");
+            var restoredModelBox = (ComboBox)window.FindName("UsageModelBox");
+            Check(((ComboBox)window.FindName("UsageRangeBox")).SelectedIndex == 1 && ((ComboBox)window.FindName("BucketBox")).SelectedIndex == 2 && restoredNameBox.SelectedIndex == 1 && Equals(restoredModelBox.SelectedItem, "remember-real"), "重开恢复范围、粒度、命名及实名筛选");
+            restoredNameBox.SelectedIndex = 0; Layout();
+            Check(Equals(restoredModelBox.SelectedItem, "remember-alias") && Math.Abs(((Grid)window.FindName("UsageHeader")).ColumnDefinitions[0].Width.Value - expectedWidth) < 1, "重开保留独立别名筛选和调整后的列宽");
             window.AllowClose(); window.Close(); app.Shutdown(); return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }

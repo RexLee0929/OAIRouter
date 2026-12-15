@@ -22,6 +22,8 @@ public sealed class UsageRecord
     public string DiagnosticTraceId { get; init; } = "";
     public string DiagnosticDialogId { get; init; } = "";
     public bool DiagnosticTokensUnknown { get; init; }
+    public bool? HasUsage { get; init; }
+    public bool LegacyUsageUnknown => HasUsage is null && Prompt == 0 && Completion == 0;
     public bool DiagnosticAssociationCandidate { get; init; }
     public string Route { get; init; } = "";
     /// <summary>展示名 = 模型映射名（客户端实际填的那个别名）。分组与「按模型」列表都看它。</summary>
@@ -50,9 +52,14 @@ public sealed class UsageRow
     /// <summary>时间分组的排序键（ticks），其他分组为 0</summary>
     public long Order { get; init; }
 
+    public int MissingUsage { get; init; }
+    public int LegacyUnknownUsage { get; init; }
+    public int UnknownUsage => MissingUsage + LegacyUnknownUsage;
     public string RequestsText => Requests.ToString();
-    public string PromptText => Prompt.ToString("N0");
-    public string CompletionText => Completion.ToString("N0");
+    public string PromptText => TokenText(Prompt, Requests, UnknownUsage);
+    public string CompletionText => TokenText(Completion, Requests, UnknownUsage);
+    public string CoverageText => UnknownUsage == 0 ? "用量完整" : $"上游未返回完整用量：{MissingUsage} 次；旧记录用量未确认：{LegacyUnknownUsage} 次。Token 与费用仅合计已记录部分。";
+    public static string TokenText(long count, int requests, int unknown) => unknown == 0 ? count.ToString("N0") : unknown == requests ? "—" : $"{count:N0} *";
     public string CostText
     {
         get
@@ -147,6 +154,7 @@ public static class UsageStats
                             CacheWrite = o["cw"]?.GetValue<long>() ?? 0,
                             Ms = o["ms"]?.GetValue<long>() ?? 0,
                             Status = o["s"]?.GetValue<int>() ?? 200,
+                            HasUsage = o["hasUsage"]?.GetValue<bool>(),
                         });
                     }
                     catch { }
@@ -165,7 +173,7 @@ public static class UsageStats
                               long cacheRead, long cacheWrite, long ms, int status,
                               string sessionId = "", DateTime? startedAt = null,
                               string client = "", string traceId = "", string dialogId = "", bool dialogIdMissing = false,
-                              string correlationSessionId = "", string parentSessionId = "", string requestId = "", string rootRequestId = "", bool correlationInvalid = false)
+                              string correlationSessionId = "", string parentSessionId = "", string requestId = "", string rootRequestId = "", bool correlationInvalid = false, bool? hasUsage = null)
     {
         var display = string.IsNullOrWhiteSpace(model) ? (target ?? "") : model;
         var real = string.IsNullOrWhiteSpace(target) ? display : target;
@@ -187,10 +195,11 @@ public static class UsageStats
             Route = route ?? "",
             Model = display,
             Target = real,
-            Prompt = Math.Max(0, prompt),
-            Completion = Math.Max(0, completion),
-            CacheRead = Math.Max(0, cacheRead),
-            CacheWrite = Math.Max(0, cacheWrite),
+            HasUsage = hasUsage,
+            Prompt = hasUsage == false ? 0 : Math.Max(0, prompt),
+            Completion = hasUsage == false ? 0 : Math.Max(0, completion),
+            CacheRead = hasUsage == false ? 0 : Math.Max(0, cacheRead),
+            CacheWrite = hasUsage == false ? 0 : Math.Max(0, cacheWrite),
             Ms = Math.Max(0, ms),
             Status = status,
         };
@@ -225,6 +234,7 @@ public static class UsageStats
                     ["cw"] = record.CacheWrite,
                     ["ms"] = record.Ms,
                     ["s"] = record.Status,
+                    ["hasUsage"] = record.HasUsage,
                 }.ToJsonString();
                 System.IO.File.AppendAllText(FilePath, line + Environment.NewLine);
             }
@@ -232,6 +242,49 @@ public static class UsageStats
         }
 
         Changed?.Invoke();
+    }
+
+    public sealed record Repair(string Session, string Dialog);
+    private static string RepairPath => System.IO.Path.Combine(ConfigStore.Dir, "usage-repairs.json");
+    private static string RepairKey(UsageRecord r) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(r)));
+    public static Dictionary<string, Repair> ReadRepairs() => System.IO.File.Exists(RepairPath)
+        ? System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, Repair>>(System.IO.File.ReadAllText(RepairPath)) ?? new()
+        : new();
+    public static void SaveRepairs(Dictionary<string, Repair> repairs)
+    {
+        var temp = RepairPath + ".tmp";
+        System.IO.File.WriteAllText(temp, System.Text.Json.JsonSerializer.Serialize(repairs));
+        System.IO.File.Move(temp, RepairPath, true);
+    }
+    public static (Dictionary<string, Repair> Fixes, int Candidates, int Unknown) PreviewRepairs()
+    {
+        var raw = Snapshot();
+        var existing = ReadRepairs();
+        var enriched = LegacyUsageEvidence.Enrich(raw, LogStore.Instance.DiagnosticsFile);
+        var fixes = new Dictionary<string, Repair>();
+        int candidates = 0, unknown = 0;
+        for (int i = 0; i < raw.Count; i++)
+        {
+            var r = raw[i];
+            if (r.HasUsage is not null || r.DialogId.Length != 0 || r.SessionId.Length == 0 || r.CorrelationInvalid) continue;
+            var key = RepairKey(r);
+            if (existing.ContainsKey(key)) continue;
+            var evidence = enriched[i];
+            if (evidence.DiagnosticDialogId.Length != 0)
+                fixes[key] = new(r.SessionId, "legacy:" + evidence.DiagnosticDialogId);
+            else if (evidence.DiagnosticAssociationCandidate) candidates++;
+            else unknown++;
+        }
+        return (fixes, candidates, unknown);
+    }
+    private static List<UsageRecord> RepairedSnapshot()
+    {
+        var records = Snapshot();
+        Dictionary<string, Repair> repairs;
+        try { repairs = ReadRepairs(); }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return records; }
+        return repairs.Count == 0 ? records : records.Select(r => repairs.TryGetValue(RepairKey(r), out var fix)
+            ? LegacyUsageEvidence.WithRepair(r, fix.Session, fix.Dialog) : r).ToList();
     }
 
     private static List<UsageRecord> Snapshot()
@@ -283,7 +336,7 @@ public static class UsageStats
 
     public static List<SessionUsageGroup> GroupSessions(AppConfig cfg, DateTime? since, string? model = null, bool realName = false)
     {
-        var records = LegacyUsageEvidence.Enrich(Snapshot(), LogStore.Instance.DiagnosticsFile).ToList();
+        var records = LegacyUsageEvidence.Enrich(RepairedSnapshot(), LogStore.Instance.DiagnosticsFile).ToList();
         return GroupSessions(cfg, since, records.Where(i => MatchesModel(i, model, realName)), records, realName);
     }
 
@@ -296,27 +349,9 @@ public static class UsageStats
         var associations = history
             .Where(i => i.Client == "workbuddy" && !string.IsNullOrWhiteSpace(i.TraceId) && !string.IsNullOrWhiteSpace(i.DialogId))
             .GroupBy(i => i.TraceId, StringComparer.Ordinal)
-            .Select(g => new { Trace = g.Key, Records = g.ToList() })
-            .Where(g => g.Records.All(i => !string.IsNullOrWhiteSpace(i.SessionId)))
-            .Select(g => new { g.Trace, Pairs = g.Records.Select(i => (i.SessionId, i.DialogId)).Distinct().ToList() })
-            .Where(g => g.Pairs.Count == 1)
+            .Select(g => new { Trace = g.Key, Pairs = g.Select(i => (i.SessionId, i.DialogId)).Distinct().ToList() })
+            .Where(g => g.Pairs.Count == 1 && g.Pairs[0].SessionId.Length > 0)
             .ToDictionary(g => g.Trace, g => g.Pairs[0], StringComparer.Ordinal);
-
-        var mainSessions = history
-            .Where(i => !string.IsNullOrWhiteSpace(i.SessionId) &&
-                (i.Client != "workbuddy" || !i.DialogIdMissing || !string.IsNullOrWhiteSpace(i.DialogId)))
-            .Select(i => i.SessionId).ToHashSet(StringComparer.Ordinal);
-        var evidenceByTrace = history
-            .Where(i => i.Client == "workbuddy" && !string.IsNullOrWhiteSpace(i.TraceId) && !string.IsNullOrWhiteSpace(i.DialogId))
-            .GroupBy(i => i.TraceId, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.Select(i => i.SessionId).Distinct(StringComparer.Ordinal).ToList(), StringComparer.Ordinal);
-        var crossTargets = history
-            .Where(i => i.Client == "workbuddy" && i.DialogIdMissing && string.IsNullOrWhiteSpace(i.DialogId)
-                && !string.IsNullOrWhiteSpace(i.SessionId) && !string.IsNullOrWhiteSpace(i.TraceId)
-                && evidenceByTrace.ContainsKey(i.TraceId))
-            .SelectMany(i => evidenceByTrace[i.TraceId].Select(target => (Source: i.SessionId, Target: target)))
-            .GroupBy(i => i.Source, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.Select(i => i.Target).Distinct(StringComparer.Ordinal).ToList(), StringComparer.Ordinal);
 
         // 只使用入站证据；按子会话和根请求逐条分配，不传播会话级映射。
         var correlated = history.Where(i => i.Client == "workbuddy" && i.CorrelationSessionId.Length > 0).ToList();
@@ -386,15 +421,15 @@ public static class UsageStats
             else if (i.ParentSessionId.Length == 0 && i.RootRequestId.Length == 0 && !i.CorrelationInvalid && i.Client == "workbuddy" && i.DialogIdMissing && dialog.Length == 0 && session.Length != 0
                 && !string.IsNullOrWhiteSpace(i.TraceId)
                 && associations.TryGetValue(i.TraceId, out var pair)
-                && (session == pair.SessionId || (!mainSessions.Contains(session)
-                    && crossTargets.TryGetValue(session, out var targets)
-                    && targets.Count == 1 && targets[0] == pair.SessionId)))
+                && session == pair.SessionId)
             {
-                session = pair.SessionId;
                 dialog = pair.DialogId;
                 inferred = true;
             }
-            return (Record: i, Session: session, Dialog: dialog, Inferred: inferred, Child: child);
+            // Trace 可提示关联，但不能单独作为跨窗口归属证据。
+            var crossCandidate = !child && i.Client == "workbuddy" && i.DialogIdMissing && dialog.Length == 0 && session.Length > 0
+                && associations.TryGetValue(i.TraceId, out var other) && other.SessionId != session;
+            return (Record: i, Session: session, Dialog: dialog, Inferred: inferred, Child: child, CrossCandidate: crossCandidate);
         }).Where(i => since is null || i.Record.Time >= since.Value).ToList();
 
         static string ShortId(string id) => id.Length == 64 && id.All(Uri.IsHexDigit) ? id[..20] : id;
@@ -415,9 +450,10 @@ public static class UsageStats
                 var dialogTitle = childDialog
                     ? $"未识别对话（子任务） · {TimeLabel(dialogFirst)} · 子任务（已关联） · {ShortId(childParts[0])}" + (childParts.Length > 1 && childParts[1].Length > 0 ? $" · 子对话 {ShortId(childParts[1])}" : "")
                     : dialog.Key.Length == 0 ? $"未识别对话 · {TimeLabel(dialogFirst)}" :
-                    $"对话（请求标识） · {TimeLabel(dialogFirst)} · {ShortId(dialog.Key)}";
+                    $"对话（按请求 ID 分组） · {TimeLabel(dialogFirst)} · {ShortId(dialog.Key)}";
                 if (dialog.Any(i => i.Child)) dialogTitle += " · 含子任务";
                 if (dialog.Any(i => i.Inferred)) dialogTitle += " · 含推断关联";
+                if (dialog.Key.Length == 0 && dialog.Any(i => i.CrossCandidate)) dialogTitle += " · 跨会话候选（未归并）";
                 if (dialog.Key.Length == 0 && dialog.Any(i => i.Record.DiagnosticAssociationCandidate)) dialogTitle += " · 诊断关联候选";
                 else if (dialog.Key.Length == 0 && dialog.Any(i => !string.IsNullOrEmpty(i.Record.DiagnosticDialogId))) dialogTitle += " · 含诊断记录（未确认对话）";
                 return BuildRow(dialogTitle, dialogItems, cfg, dialogFirst?.Ticks ?? 0, dialog.Key, modelName: SessionModels(dialogItems, realName));
@@ -485,17 +521,19 @@ public static class UsageStats
             return "\"" + value.Replace("\"", "\"\"") + "\"";
         }
 
-        var csv = new System.Text.StringBuilder("时间,发起时间,会话ID,客户端,追踪摘要,对话摘要,辅助请求候选,路由,模型,上游模型,输入Token,输出Token,缓存读取,缓存写入,耗时毫秒,状态,金额\r\n");
-        foreach (var item in Snapshot().Where(i => (since is null || i.Time >= since.Value) && MatchesModel(i, model, realName)).OrderByDescending(i => i.Time))
+        var csv = new System.Text.StringBuilder("时间,发起时间,会话ID,客户端,追踪摘要,对话摘要,辅助请求候选,路由,模型,上游模型,输入Token,输出Token,缓存读取,缓存写入,耗时毫秒,状态,金额,用量状态\r\n");
+        foreach (var item in RepairedSnapshot().Where(i => (since is null || i.Time >= since.Value) && MatchesModel(i, model, realName)).OrderByDescending(i => i.Time))
         {
-            var cost = Pricing.Cost(cfg, item.Route, item.Target, item.Prompt, item.Completion, item.CacheRead, item.CacheWrite, item.Time);
+            var status = item.HasUsage switch { true => "已报告", false => "未报告完整用量", _ => item.LegacyUsageUnknown ? "旧记录（未知）" : "旧记录（有数值）" };
+            var known = item.HasUsage != false && !item.LegacyUsageUnknown;
+            string Number(long value) => known ? value.ToString(CultureInfo.InvariantCulture) : "";
+            var cost = known ? Pricing.Cost(cfg, item.Route, item.Target, item.Prompt, item.Completion, item.CacheRead, item.CacheWrite, item.Time).ToString(CultureInfo.InvariantCulture) : "";
             csv.AppendJoin(',', Cell(item.Time.ToString("yyyy-MM-dd HH:mm:ss")), Cell(item.StartedAt?.ToString("O") ?? ""),
                 Cell(item.SessionId), Cell(item.Client), Cell(item.TraceId), Cell(item.DialogId),
                 item.DialogIdMissing ? "true" : "false", Cell(item.Route), Cell(item.Model), Cell(item.Target),
-                item.Prompt.ToString(CultureInfo.InvariantCulture), item.Completion.ToString(CultureInfo.InvariantCulture),
-                item.CacheRead.ToString(CultureInfo.InvariantCulture), item.CacheWrite.ToString(CultureInfo.InvariantCulture),
+                Number(item.Prompt), Number(item.Completion), Number(item.CacheRead), Number(item.CacheWrite),
                 item.Ms.ToString(CultureInfo.InvariantCulture), item.Status.ToString(CultureInfo.InvariantCulture),
-                cost.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+                cost, Cell(status)).Append("\r\n");
         }
         return csv.ToString();
     }
@@ -525,6 +563,8 @@ public static class UsageStats
             Upstream = upstream,
             ModelName = modelName ?? string.Join(", ", items.Select(i => i.Model).Where(m => !string.IsNullOrWhiteSpace(m)).Distinct(StringComparer.Ordinal).OrderBy(m => m, StringComparer.OrdinalIgnoreCase)),
             Requests = items.Count,
+            MissingUsage = items.Count(i => i.HasUsage == false),
+            LegacyUnknownUsage = items.Count(i => i.LegacyUsageUnknown),
             Prompt = items.Sum(i => i.Prompt),
             Completion = items.Sum(i => i.Completion),
             Cost = cost,
