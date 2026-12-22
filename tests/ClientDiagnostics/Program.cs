@@ -525,7 +525,7 @@ protocolCfg.ModelMap.Add(new ModelMapping { Alias = "demo", Target = "actual" })
 var protocolHandler = new ProtocolHandler();
 using var protocolClient = new HttpClient(protocolHandler);
 typeof(ProxyService).GetField("_http", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(protocolService, protocolClient);
-async Task<(string Text, UsageRecord? Record)> Protocol(string path, string payload, string reply, string media = "application/json", string method = "POST")
+async Task<(string Text, UsageRecord? Record)> Protocol(string path, string payload, string reply, string media = "application/json", string method = "POST", string agent = "WorkBuddy/5.13.1", string? metadata = null)
 {
     protocolHandler.Body = reply;
     protocolHandler.Media = media;
@@ -534,7 +534,8 @@ async Task<(string Text, UsageRecord? Record)> Protocol(string path, string payl
     context.Request.Path = path;
     context.Request.ContentType = "application/json";
     context.Request.Headers.Authorization = "Bearer protocol-synthetic";
-    context.Request.Headers.UserAgent = "WorkBuddy/5.13.1";
+    context.Request.Headers.UserAgent = agent;
+    if (metadata is not null) context.Request.Headers["X-Msh-Client-Metadata"] = metadata;
     context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(payload));
     context.Response.Body = new MemoryStream();
     var before = syntheticItems.Count;
@@ -568,8 +569,33 @@ Check(nested.Record is { HasUsage: false, Prompt: 0, Completion: 0 } && !protoco
 var beforeList = protocolService.TotalRequests;
 var models = await Protocol("/test/v1/models", "", "{\"data\":[]}", method: "GET");
 Check(models.Record is null && protocolService.TotalRequests == beforeList && models.Text == "{\"data\":[]}", "模型列表不计入生成统计");
+const string kimiAgent = "kimi-code-desktop/1.7.1";
+var kimiBody = $$"""{"model":"demo","prompt_cache_key":"session_{{session}}","stream":true}""";
+string KimiMetadata(string id, string step = "turn_start", string trigger = "user", string role = "main", string extra = "") =>
+    $$"""{"agent_role":"{{role}}","turn_trigger":"{{trigger}}","step_reason":"{{step}}","session_mode":"interactive","user_input_id":"{{id}}"{{extra}}}""";
+const string kimiDesktopPrompt = "msg_60b05d7899682054f47b0416fbf15009";
+const string kimiPrintPrompt = "msg_01MAC06DR2QGNYERN28J9MMC51";
+var firstKimi = await Protocol("/test/v1/chat/completions", kimiBody, chatStream, "text/event-stream", agent: kimiAgent, metadata: KimiMetadata(kimiDesktopPrompt));
+Check(firstKimi.Text == chatStream && protocolHandler.UserAgent == kimiAgent && !protocolHandler.HasKimiMetadata, "Kimi 字节级流转发并保留 User-Agent，只在本机读取轮次元数据");
+var followKimi = await Protocol("/test/v1/responses", kimiBody, nativeJson, agent: kimiAgent, metadata: KimiMetadata(kimiDesktopPrompt, "tool_results"));
+var secondKimi = await Protocol("/test/v1/chat/completions", kimiBody, chatStream, "text/event-stream", agent: "kimi-code-cli/2.10.1", metadata: KimiMetadata(kimiPrintPrompt));
+var otherKimi = await Protocol("/test/v1/responses", kimiBody.Replace(session, requestId), nativeJson, agent: kimiAgent, metadata: KimiMetadata(kimiDesktopPrompt));
+var staleKimi = await Protocol("/test/v1/responses", kimiBody, nativeJson, agent: kimiAgent, metadata: KimiMetadata(requestId, trigger: "background_task"));
+var malformedKimi = await Protocol("/test/v1/responses", kimiBody, nativeJson, agent: kimiAgent, metadata: KimiMetadata(requestId, extra: $",\"user_input_id\":\"{session}\""));
+var noSessionKimi = await Protocol("/test/v1/responses", "{}", nativeJson, agent: kimiAgent, metadata: KimiMetadata(requestId));
+var a = firstKimi.Record!;
+Check(a.Client == "kimi-code" && a.SessionId.Length == 64 && a.DialogId.Length == 64 && a.SessionId != sessionHash, "Kimi 会话与轮次摘要正确且与 WorkBuddy 隔离");
+Check(followKimi.Record!.DialogId == a.DialogId && followKimi.Record.SessionId == a.SessionId, "同会话的工具回合归入原轮次，跨协议仍一致");
+Check(secondKimi.Record!.SessionId == a.SessionId && secondKimi.Record.DialogId != a.DialogId && secondKimi.Record.DialogId.Length > 0, "同一个会话的两条输入分轮统计");
+Check(otherKimi.Record!.SessionId != a.SessionId && otherKimi.Record.DialogId != a.DialogId, "另一会话即使重用轮次标识也不会误合并");
+Check(staleKimi.Record!.DialogId == "" && malformedKimi.Record!.DialogId == "" && noSessionKimi.Record is { SessionId: "", DialogId: "" }, "后台、冲突及会话缺失不能归入用户轮次");
+Check(Identify(new DefaultHttpContext(), kimiBody, "kimi-code").session == a.SessionId && Identify(new DefaultHttpContext(), kimiBody).session == "", "手动客户端可用，未知客户端不依靠缓存键冒认");
 UsageStats.Load();
-Check(syntheticItems[^1].HasUsage == false && syntheticItems.Any(r => r.HasUsage == true && r.Prompt == 0 && r.Completion == 0), "重读存储保留缺失和真实零");
+var kimiGroup = UsageStats.GroupSessions(protocolCfg, null).Single(group => group.Id == a.SessionId);
+Check(kimiGroup.Total.Requests == 5 && kimiGroup.Total.Key.Contains("Kimi Code") && kimiGroup.Dialogs.Count == 3 &&
+    kimiGroup.Dialogs.Any(row => row.Id == a.DialogId && row.Requests == 2 && row.Prompt == 40 && row.Key.StartsWith("用户对话")), "重启读盘后同一轮合计请求和 Token，未知轮次单独显示");
+Check(!File.ReadAllText(UsageStats.FilePath).Contains("session_" + session) && !File.ReadAllText(LogStore.Instance.DiagnosticsFile).Contains("user_input_id"), "Kimi 原始标识不进统计或诊断");
+Check(syntheticItems.Any(r => r.HasUsage == false) && syntheticItems.Any(r => r.HasUsage == true && r.Prompt == 0 && r.Completion == 0), "重读存储保留缺失和真实零");
 var csv = UsageStats.ExportCsv(protocolCfg);
 Check(csv.Contains("用量状态") && csv.Contains(",,,,,") && csv.Contains("\"已报告\"") && csv.Contains("\"未报告完整用量\""), "CSV 标识覆盖状态并将未知用量置空");
 Console.WriteLine("客户端识别、诊断、Chat/Responses 协议和用量统计测试通过");
@@ -580,9 +606,13 @@ sealed class ProtocolHandler : HttpMessageHandler
     public string Media = "";
     public string Path = "";
     public string RequestBody = "";
+    public string UserAgent = "";
+    public bool HasKimiMetadata;
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Path = request.RequestUri!.AbsolutePath;
+        UserAgent = request.Headers.TryGetValues("User-Agent", out var agents) ? string.Join(" ", agents) : "";
+        HasKimiMetadata = request.Headers.Contains("X-Msh-Client-Metadata");
         RequestBody = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Body, Encoding.UTF8, Media) };
     }

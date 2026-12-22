@@ -89,15 +89,13 @@ public readonly record struct UsageSummary(
 
 /// <summary>
 /// 用量统计。只记数值（路由、模型、token 数、耗时），不含任何对话内容。
-/// 落盘为 usage.jsonl，一行一条。
+/// 按当前统计文件存储，一行一条，默认使用 usage.jsonl。
 /// </summary>
-public static class UsageStats
+public static partial class UsageStats
 {
     private static readonly object Gate = new();
     private static readonly List<UsageRecord> Items = new();
     private const int MaxRecords = 20000;
-
-    public static string FilePath => Path.Combine(ConfigStore.Dir, "usage.jsonl");
 
     /// <summary>金额自适应精度：小额也能看出小数点后的数。</summary>
     public static string Money(decimal value)
@@ -113,57 +111,75 @@ public static class UsageStats
 
     public static void Load()
     {
-        try
+        lock (Gate)
         {
-            lock (Gate)
+            _selection = new(DefaultFile, null);
+            Items.Clear();
+            try
             {
-                if (!System.IO.File.Exists(FilePath)) return;
-                var lines = System.IO.File.ReadAllLines(FilePath);
-                var start = Math.Max(0, lines.Length - MaxRecords);
-                Items.Clear();
-                for (var i = start; i < lines.Length; i++)
-                {
-                    if (string.IsNullOrWhiteSpace(lines[i])) continue;
-                    try
-                    {
-                        if (JsonNode.Parse(lines[i]) is not JsonObject o) continue;
-                        var display = o["m"]?.GetValue<string>() ?? "";
-                        // 老记录只有 m（当时存的就是真实名），没有 mt —— 回退成 m，
-                        // 既保证计价仍能命中，也保证历史数据不会因为这次改动而变「无价格」。
-                        var real = o["mt"]?.GetValue<string>() is { Length: > 0 } mt ? mt : display;
-                        Items.Add(new UsageRecord
-                        {
-                            Time = DateTime.TryParse(o["t"]?.GetValue<string>(), out var t) ? t : DateTime.Now,
-                            StartedAt = DateTime.TryParse(o["startedAt"]?.GetValue<string>(), null, DateTimeStyles.RoundtripKind, out var startedAt) ? startedAt : null,
-                            SessionId = o["sessionId"]?.GetValue<string>() ?? "",
-                            Client = o["client"]?.GetValue<string>() ?? "",
-                            TraceId = o["traceId"]?.GetValue<string>() ?? "",
-                            DialogId = o["dialogId"]?.GetValue<string>() ?? "",
-                            DialogIdMissing = o["dialogIdMissing"]?.GetValue<bool>() ?? false,
-                            CorrelationSessionId = o["correlationSessionId"]?.GetValue<string>() ?? "",
-                            ParentSessionId = o["parentSessionId"]?.GetValue<string>() ?? "",
-                            RequestId = o["requestId"]?.GetValue<string>() ?? "",
-                            RootRequestId = o["rootRequestId"]?.GetValue<string>() ?? "",
-                            CorrelationInvalid = o["correlationInvalid"]?.GetValue<bool>() ?? false,
-                            Route = o["r"]?.GetValue<string>() ?? "",
-                            Model = display,
-                            Target = real,
-                            Prompt = o["p"]?.GetValue<long>() ?? 0,
-                            Completion = o["c"]?.GetValue<long>() ?? 0,
-                            CacheRead = o["cr"]?.GetValue<long>() ?? 0,
-                            CacheWrite = o["cw"]?.GetValue<long>() ?? 0,
-                            Ms = o["ms"]?.GetValue<long>() ?? 0,
-                            Status = o["s"]?.GetValue<int>() ?? 200,
-                            HasUsage = o["hasUsage"]?.GetValue<bool>(),
-                        });
-                    }
-                    catch { }
-                }
+                var saved = ReadSelection();
+                var path = CheckedPath(saved.Active);
+                if (saved.Active != DefaultFile && !File.Exists(path)) throw new FileNotFoundException("上次使用的统计文件已找不到。");
+                Items.AddRange(ReadRecords(path));
+                _selection = saved;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            {
+                LogStore.Instance.Warn("统计", $"读取上次的统计文件失败：{ex.Message}");
+                try { Items.AddRange(ReadRecords(CheckedPath(DefaultFile))); }
+                catch (Exception fallback) when (fallback is IOException or UnauthorizedAccessException)
+                { LogStore.Instance.Warn("统计", $"读取默认统计文件失败：{fallback.Message}"); }
             }
         }
-        catch (Exception ex)
+    }
+
+    private static List<UsageRecord> ReadRecords(string path)
+    {
+        var records = new List<UsageRecord>();
+        if (!File.Exists(path)) return records;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        foreach (var line in Lines().TakeLast(MaxRecords))
         {
-            LogStore.Instance.Warn("统计", $"读取 usage.jsonl 失败：{ex.Message}");
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            try
+            {
+                if (JsonNode.Parse(line) is not JsonObject o) continue;
+                var display = o["m"]?.GetValue<string>() ?? "";
+                var real = o["mt"]?.GetValue<string>() is { Length: > 0 } mt ? mt : display;
+                records.Add(new UsageRecord
+                {
+                    Time = DateTime.TryParse(o["t"]?.GetValue<string>(), out var t) ? t : DateTime.Now,
+                    StartedAt = DateTime.TryParse(o["startedAt"]?.GetValue<string>(), null, DateTimeStyles.RoundtripKind, out var startedAt) ? startedAt : null,
+                    SessionId = o["sessionId"]?.GetValue<string>() ?? "",
+                    Client = o["client"]?.GetValue<string>() ?? "",
+                    TraceId = o["traceId"]?.GetValue<string>() ?? "",
+                    DialogId = o["dialogId"]?.GetValue<string>() ?? "",
+                    DialogIdMissing = o["dialogIdMissing"]?.GetValue<bool>() ?? false,
+                    CorrelationSessionId = o["correlationSessionId"]?.GetValue<string>() ?? "",
+                    ParentSessionId = o["parentSessionId"]?.GetValue<string>() ?? "",
+                    RequestId = o["requestId"]?.GetValue<string>() ?? "",
+                    RootRequestId = o["rootRequestId"]?.GetValue<string>() ?? "",
+                    CorrelationInvalid = o["correlationInvalid"]?.GetValue<bool>() ?? false,
+                    Route = o["r"]?.GetValue<string>() ?? "",
+                    Model = display,
+                    Target = real,
+                    Prompt = o["p"]?.GetValue<long>() ?? 0,
+                    Completion = o["c"]?.GetValue<long>() ?? 0,
+                    CacheRead = o["cr"]?.GetValue<long>() ?? 0,
+                    CacheWrite = o["cw"]?.GetValue<long>() ?? 0,
+                    Ms = o["ms"]?.GetValue<long>() ?? 0,
+                    Status = o["s"]?.GetValue<int>() ?? 200,
+                    HasUsage = o["hasUsage"]?.GetValue<bool>(),
+                });
+            }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or FormatException or ArgumentException) { }
+        }
+        return records;
+
+        IEnumerable<string> Lines()
+        {
+            while (reader.ReadLine() is { } line) yield return line;
         }
     }
 
@@ -236,30 +252,48 @@ public static class UsageStats
                     ["s"] = record.Status,
                     ["hasUsage"] = record.HasUsage,
                 }.ToJsonString();
-                System.IO.File.AppendAllText(FilePath, line + Environment.NewLine);
+                File.AppendAllText(CheckedPath(_selection.Active), line + Environment.NewLine);
             }
-            catch { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                LogStore.Instance.Warn("统计", $"写入当前统计文件失败：{ex.Message}");
+            }
         }
 
         Changed?.Invoke();
     }
 
     public sealed record Repair(string Session, string Dialog);
-    private static string RepairPath => System.IO.Path.Combine(ConfigStore.Dir, "usage-repairs.json");
+    private static string RepairPath => _selection.Active == DefaultFile ? Path.Combine(ConfigStore.Dir, "usage-repairs.json") :
+        Path.ChangeExtension(CheckedPath(_selection.Active), ".repairs.json");
     private static string RepairKey(UsageRecord r) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(r)));
-    public static Dictionary<string, Repair> ReadRepairs() => System.IO.File.Exists(RepairPath)
-        ? System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, Repair>>(System.IO.File.ReadAllText(RepairPath)) ?? new()
-        : new();
+    public static Dictionary<string, Repair> ReadRepairs()
+    {
+        lock (Gate)
+        {
+            var path = RepairPath;
+            GuardDataPath(path);
+            return File.Exists(path) ? System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, Repair>>(File.ReadAllText(path)) ?? new() : new();
+        }
+    }
     public static void SaveRepairs(Dictionary<string, Repair> repairs)
     {
-        var temp = RepairPath + ".tmp";
-        System.IO.File.WriteAllText(temp, System.Text.Json.JsonSerializer.Serialize(repairs));
-        System.IO.File.Move(temp, RepairPath, true);
+        lock (Gate)
+        {
+            var path = RepairPath;
+            GuardDataPath(path);
+            ReplaceJson(path, repairs);
+        }
     }
     public static (Dictionary<string, Repair> Fixes, int Candidates, int Unknown) PreviewRepairs()
     {
-        var raw = Snapshot();
-        var existing = ReadRepairs();
+        List<UsageRecord> raw;
+        Dictionary<string, Repair> existing;
+        lock (Gate)
+        {
+            raw = Items.ToList();
+            existing = ReadRepairs();
+        }
         var enriched = LegacyUsageEvidence.Enrich(raw, LogStore.Instance.DiagnosticsFile);
         var fixes = new Dictionary<string, Repair>();
         int candidates = 0, unknown = 0;
@@ -279,10 +313,14 @@ public static class UsageStats
     }
     private static List<UsageRecord> RepairedSnapshot()
     {
-        var records = Snapshot();
+        List<UsageRecord> records;
         Dictionary<string, Repair> repairs;
-        try { repairs = ReadRepairs(); }
-        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return records; }
+        lock (Gate)
+        {
+            records = Items.ToList();
+            try { repairs = ReadRepairs(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return records; }
+        }
         return repairs.Count == 0 ? records : records.Select(r => repairs.TryGetValue(RepairKey(r), out var fix)
             ? LegacyUsageEvidence.WithRepair(r, fix.Session, fix.Dialog) : r).ToList();
     }
@@ -336,7 +374,7 @@ public static class UsageStats
 
     public static List<SessionUsageGroup> GroupSessions(AppConfig cfg, DateTime? since, string? model = null, bool realName = false)
     {
-        var records = LegacyUsageEvidence.Enrich(RepairedSnapshot(), LogStore.Instance.DiagnosticsFile).ToList();
+        var records = LegacyUsageEvidence.Enrich(KimiCodeWireEvidence.Enrich(RepairedSnapshot()), LogStore.Instance.DiagnosticsFile).ToList();
         return GroupSessions(cfg, since, records.Where(i => MatchesModel(i, model, realName)), records, realName);
     }
 
@@ -439,7 +477,7 @@ public static class UsageStats
         {
             var sessionItems = session.Select(i => i.Record).ToList();
             var first = sessionItems.Min(i => i.StartedAt);
-            var clients = string.Join(", ", sessionItems.Select(i => i.Client switch { "workbuddy" => "WorkBuddy", "deepseek" => "DeepSeek Harness", "deepseek-harness" => "DeepSeek Harness", "harness" => "DeepSeek Harness", "unknown" => "未知客户端", _ => i.Client }).Where(c => !string.IsNullOrWhiteSpace(c)).Distinct(StringComparer.Ordinal).OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
+            var clients = string.Join(", ", sessionItems.Select(i => i.Client switch { "workbuddy" => "WorkBuddy", KimiCodeIdentity.Client => "Kimi Code", "deepseek" => "DeepSeek Harness", "deepseek-harness" => "DeepSeek Harness", "harness" => "DeepSeek Harness", "unknown" => "未知客户端", _ => i.Client }).Where(c => !string.IsNullOrWhiteSpace(c)).Distinct(StringComparer.Ordinal).OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
             var title = $"{(first is null ? "发起时间未知" : first.Value.ToString("yyyy-MM-dd HH:mm"))} · {(clients.Length == 0 ? "未知客户端" : clients)} · {(session.Key.Length == 0 ? "未识别会话" : ShortId(session.Key))}";
             var dialogs = session.GroupBy(i => i.Dialog, StringComparer.Ordinal).Select(dialog =>
             {
@@ -450,7 +488,7 @@ public static class UsageStats
                 var dialogTitle = childDialog
                     ? $"未识别对话（子任务） · {TimeLabel(dialogFirst)} · 子任务（已关联） · {ShortId(childParts[0])}" + (childParts.Length > 1 && childParts[1].Length > 0 ? $" · 子对话 {ShortId(childParts[1])}" : "")
                     : dialog.Key.Length == 0 ? $"未识别对话 · {TimeLabel(dialogFirst)}" :
-                    $"对话（按请求 ID 分组） · {TimeLabel(dialogFirst)} · {ShortId(dialog.Key)}";
+                    $"{(dialogItems.All(i => i.Client == KimiCodeIdentity.Client) ? "用户对话" : "对话（按请求 ID 分组）")} · {TimeLabel(dialogFirst)} · {ShortId(dialog.Key)}";
                 if (dialog.Any(i => i.Child)) dialogTitle += " · 含子任务";
                 if (dialog.Any(i => i.Inferred)) dialogTitle += " · 含推断关联";
                 if (dialog.Key.Length == 0 && dialog.Any(i => i.CrossCandidate)) dialogTitle += " · 跨会话候选（未归并）";
@@ -522,7 +560,7 @@ public static class UsageStats
         }
 
         var csv = new System.Text.StringBuilder("时间,发起时间,会话ID,客户端,追踪摘要,对话摘要,辅助请求候选,路由,模型,上游模型,输入Token,输出Token,缓存读取,缓存写入,耗时毫秒,状态,金额,用量状态\r\n");
-        foreach (var item in RepairedSnapshot().Where(i => (since is null || i.Time >= since.Value) && MatchesModel(i, model, realName)).OrderByDescending(i => i.Time))
+        foreach (var item in KimiCodeWireEvidence.Enrich(RepairedSnapshot()).Where(i => (since is null || i.Time >= since.Value) && MatchesModel(i, model, realName)).OrderByDescending(i => i.Time))
         {
             var status = item.HasUsage switch { true => "已报告", false => "未报告完整用量", _ => item.LegacyUsageUnknown ? "旧记录（未知）" : "旧记录（有数值）" };
             var known = item.HasUsage != false && !item.LegacyUsageUnknown;
@@ -603,8 +641,17 @@ public static class UsageStats
     {
         lock (Gate)
         {
-            Items.Clear();
-            try { if (System.IO.File.Exists(FilePath)) System.IO.File.Delete(FilePath); } catch { }
+            try
+            {
+                var path = CheckedPath(_selection.Active);
+                var repairs = RepairPath;
+                GuardDataPath(repairs);
+                if (File.Exists(path)) using (File.Open(path, FileMode.Truncate, FileAccess.Write)) { }
+                Items.Clear();
+                File.Delete(repairs);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { LogStore.Instance.Warn("统计", $"清空当前统计失败：{ex.Message}"); }
         }
         Changed?.Invoke();
     }

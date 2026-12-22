@@ -21,3 +21,12 @@ tools/.sync-state.json
 # 运行时生成
 config.json
 error.log
+usage.jsonl
+usage-repairs.json
+usage-repairs.json.tmp
+usage-selection.json
+usage-selection.json.tmp
+usage-files/
+dev-data/
+logs/
+backups/

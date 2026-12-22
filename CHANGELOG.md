@@ -4,6 +4,26 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.6] - 2026-12-22
+
+### 新增
+
+- 新增 Kimi Code 客户端识别，支持 OpenAI Chat Completions 和 Responses 的会话统计。会话按缓存键分组，再按 Kimi Code 的用户输入标识展开轮次；同一用户轮次内的多次模型请求在「用量 → 会话」中归为一组（标题为「用户对话」），请求数、Token 和金额按实际请求累计；缺少有效轮次元数据的请求位于「未识别对话」
+- 用量页新增「统计文件」下拉，「数据」菜单新增「新建统计文件」「切回上一个统计文件」：可在默认 `usage.jsonl` 与新建的统计文件间切换，每个文件分别保存用量记录与修复数据，选择写入 `usage-selection.json`；重置程序数据只清空当前统计文件及其修复记录，其他统计文件保留
+- 缺少轮次标识的 Kimi Code 请求，统计时只在本机只读参考 Kimi Code 会话目录（默认 `%USERPROFILE%\.kimi-code\sessions`，可用 `KIMI_CODE_HOME` 指定）中的 `wire.jsonl`；仅在会话、模型、Token 与时间均唯一匹配时补齐轮次归属，不改写源文件，轮次原始标识只保留 SHA-256 摘要
+- 转发客户端原始 `User-Agent`，保留 Kimi Code 的客户端身份；`X-Msh-Client-Metadata` 只在本地用于统计，不转发给上游
+
+### 变更
+
+- 新建统计文件存放在 `usage-files/`，命名 `usage-<日期>-<时间>-<后缀>.jsonl`；其修复记录为同名 `.repairs.json`，默认统计文件仍使用 `usage-repairs.json`
+- 安装包排除 `usage-selection.json`、`usage-files/` 等运行时数据；卸载默认保留 `usage-selection.json` 与 `usage-files/`
+- 托盘菜单在「退出程序」前不再出现重复分割线；会话分组收到新用量后 5 秒再刷新一次，及时显示刚完成的 Kimi 轮次
+
+### 修复
+
+- 「数据 → 修复数据」改用 Public Assets 的统一扳手图标；空图标键保留空位，不再产生兜底图标和警告
+- 统计文件列表读取或切换失败时提示原因并保留当前统计，不因路径异常中断统计
+
 ## [1.0.5] - 2026-12-15
 
 ### 新增
@@ -105,6 +125,7 @@
 - 配置导入导出：导出完整配置，导入时可勾选路由、映射、价格表、模型库和设置；每次启动自动备份 `config.json`，最多 10 份
 - 6 页中文安装向导（双模式、保留配置升级、静默安装 `--silent`），卸载可保留个人数据
 
+[1.0.6]: https://github.com/RexLee0929/OAIRouter/compare/v1.0.5...v1.0.6
 [1.0.5]: https://github.com/RexLee0929/OAIRouter/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/RexLee0929/OAIRouter/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/RexLee0929/OAIRouter/compare/v1.0.2...v1.0.3

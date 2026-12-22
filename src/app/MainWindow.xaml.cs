@@ -28,6 +28,8 @@ public partial class MainWindow : Window
     private UsageGroup _group = UsageGroup.Time;
     private TimeSpan _bucket = TimeSpan.FromDays(1);
     private int _usageDirty;
+    private DateTime? _usageFollowup;
+    private bool _updatingUsageFiles;
     private readonly HashSet<string> _expandedSessions = new(StringComparer.Ordinal);
     private bool _routeAsc = true;
     private bool _mapAsc = true;
@@ -92,8 +94,8 @@ public partial class MainWindow : Window
         MinTokenBox.Text = _cfg.MinOutputTokens.ToString();
         MaxTokenBox.Text = _cfg.MaxOutputTokens.ToString();
         AutoStartBox.IsChecked = Autostart.IsEnabled();
-        ClientBox.ItemsSource = new[] { "Auto", "WorkBuddy", "DeepSeek Harness" };
-        ClientBox.SelectedIndex = _cfg.ClientType?.Trim().ToLowerInvariant() switch { "workbuddy" => 1, "deepseek" or "harness" or "deepseek-harness" => 2, _ => 0 };
+        ClientBox.ItemsSource = new[] { "Auto", "WorkBuddy", "DeepSeek Harness", "Kimi Code" };
+        ClientBox.SelectedIndex = _cfg.ClientType?.Trim().ToLowerInvariant() switch { "workbuddy" => 1, "deepseek" or "harness" or "deepseek-harness" => 2, KimiCodeIdentity.Client => 3, _ => 0 };
         DiagnosticsBox.IsChecked = _cfg.ExperimentalDiagnostics;
         DiagnosticsHint.Text = $"实验诊断默认关闭；仅分析代理入站请求，不读取 WorkBuddy 日志。记录白名单结构及进程内关联摘要，请排查后关闭并谨慎分享日志：{LogStore.Instance.DiagnosticsFile}";
 
@@ -119,8 +121,18 @@ public partial class MainWindow : Window
         _statsTimer.Tick += (_, _) =>
         {
             UpdateStats();
-            if (UsagePanel.Visibility == Visibility.Visible && Interlocked.Exchange(ref _usageDirty, 0) != 0)
+            if (UsagePanel.Visibility != Visibility.Visible) return;
+            var now = DateTime.UtcNow;
+            if (Interlocked.Exchange(ref _usageDirty, 0) != 0)
+            {
+                _usageFollowup = _group == UsageGroup.Session ? now.AddSeconds(5) : null;
                 RefreshUsage();
+            }
+            else if (_usageFollowup <= now)
+            {
+                _usageFollowup = null;
+                if (_group == UsageGroup.Session) RefreshUsage();
+            }
         };
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); ConfigStore.Save(_cfg); };
 
@@ -129,6 +141,7 @@ public partial class MainWindow : Window
         Loaded += (_, _) =>
         {
             _ready = true;
+            UpdateUsageFiles();
             UpdateStats();
             SetStatTab(_cfg.ShowUsageOnStartup);
             RefreshUsage();
@@ -163,7 +176,7 @@ public partial class MainWindow : Window
     private static readonly Dictionary<string, (string Confirm, string Hint)> Destructive = new()
     {
         ["clear-log"] = ("确认清空", "再点一次「确认清空」清空运行日志"),
-        ["reset-all"] = ("确认重置", "再点一次「确认重置」执行：规则、映射、价格、用量与日志全清，不可撤销"),
+        ["reset-all"] = ("确认重置", "再点一次「确认重置」：清空当前统计文件和日志，重置规则、映射与价格；其他统计文件保留"),
     };
 
     private void BuildMenu()
@@ -305,6 +318,8 @@ public partial class MainWindow : Window
             case "pricing": OpenPricing(); break;
             case "import": ImportConfig(); break;
             case "export": ExportConfig(); break;
+            case "new-usage-file": ChangeUsageFile(UsageStats.CreateUsageFile); break;
+            case "previous-usage-file": ChangeUsageFile(UsageStats.SwitchToPreviousUsageFile); break;
             case "repair-usage": RepairUsage(); break;
             case "reset-all": ResetAllData(); break;
             case "models": OpenModels(); break;
@@ -446,7 +461,7 @@ public partial class MainWindow : Window
     private void OnClientChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_ready) return;
-        _cfg.ClientType = ClientBox.SelectedIndex switch { 1 => "workbuddy", 2 => "deepseek-harness", _ => "auto" };
+        _cfg.ClientType = ClientBox.SelectedIndex switch { 1 => "workbuddy", 2 => "deepseek-harness", 3 => KimiCodeIdentity.Client, _ => "auto" };
         QueueSave();
     }
 
@@ -1167,6 +1182,51 @@ public partial class MainWindow : Window
         UsageScroll.ScrollToTop();
     }
 
+    private void OnUsageFileDropDownOpened(object sender, EventArgs e) => UpdateUsageFiles();
+
+    private void UpdateUsageFiles()
+    {
+        _updatingUsageFiles = true;
+        try
+        {
+            var active = UsageStats.ActiveFile;
+            var files = UsageStats.AvailableFiles();
+            if (!files.Contains(active)) files.Add(active);
+            UsageFileBox.ItemsSource = files;
+            UsageFileBox.SelectedItem = active;
+            UsageFileBox.ToolTip = UsageStats.FilePath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            UsageFileBox.ItemsSource = new[] { UsageStats.ActiveFile };
+            UsageFileBox.SelectedIndex = 0;
+            ShowStatusFlash($"读取统计文件列表失败：{ex.Message}");
+        }
+        finally { _updatingUsageFiles = false; }
+    }
+
+    private void OnUsageFileChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready || _updatingUsageFiles || UsageFileBox.SelectedItem is not string name || name == UsageStats.ActiveFile) return;
+        ChangeUsageFile(() => UsageStats.SwitchUsageFile(name));
+    }
+
+    private void ChangeUsageFile(Action change)
+    {
+        try { change(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            UpdateUsageFiles();
+            ShowStatusFlash($"切换统计文件失败：{ex.Message}");
+            return;
+        }
+        UpdateUsageFiles();
+        UpdateStats();
+        RefreshUsage();
+        UsageScroll.ScrollToTop();
+        ShowStatusFlash($"当前统计文件：{UsageStats.ActiveFile}");
+    }
+
     private void OnExportUsage(object sender, RoutedEventArgs e)
     {
         var dialog = new Microsoft.Win32.SaveFileDialog
@@ -1424,7 +1484,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowTrayMenu()
+    private void ShowTrayMenu() => TrayMenu.Show(BuildTrayEntries());
+
+    private List<TrayEntry> BuildTrayEntries()
     {
         // 复用主菜单树：主菜单加项，托盘自动跟上，不再维护第二份入口列表
         var menu = AppMenu.Build();
@@ -1453,10 +1515,10 @@ public partial class MainWindow : Window
         // 「退出」的文案与图标也取自菜单表：托盘不另写一份字符串（§五.6）
         var quit = menu.SelectMany(g => g.Items).FirstOrDefault(i => i.Command == "quit");
 
-        entries.Add(TrayEntry.Sep());
+        if (entries[^1].Text is not null) entries.Add(TrayEntry.Sep());
         entries.Add(TrayEntry.Of(quit?.Text ?? "退出程序", quit?.Icon, App.Quit));
 
-        TrayMenu.Show(entries);
+        return entries;
     }
 
     private void HideToTray(bool silent)

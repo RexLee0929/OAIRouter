@@ -56,6 +56,9 @@ internal static class Program
             window.Show();
             window.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
             void Invoke(string name, params object[] args) => typeof(MainWindow).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, args);
+            var trayEntries = (List<TrayEntry>)typeof(MainWindow).GetMethod("BuildTrayEntries", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null)!;
+            var copyIndex = trayEntries.FindIndex(e => e.Text == "复制监听地址");
+            Check(copyIndex >= 0 && trayEntries.Skip(copyIndex + 1).Select(e => e.Text).SequenceEqual(new string?[] { null, "退出程序" }), "托盘复制地址与退出之间仅一条分割线");
             Invoke("SetStatTab", true); Invoke("OnGroupBySession", window, new RoutedEventArgs()); Invoke("RefreshUsage");
             var unassociated = UsageStats.GroupSessions(App.Config, null);
             Check(unassociated.Any(g => g.Id == syntheticChild) && !unassociated.Any(g => g.Id == syntheticRoot), "非空旧路径在启动及刷新后不参与会话关联");
@@ -206,6 +209,9 @@ internal static class Program
             Invoke("OnUsageColumnDrag", thumb, new System.Windows.Controls.Primitives.DragDeltaEventArgs(23, 0));
             var expectedWidth = header.ColumnDefinitions[0].Width.Value;
             Check(expectedWidth > originalWidth, "保存前列宽已变更");
+            foreach (var item in items.Where(i => i.Model == "remember-alias").ToArray())
+                UsageStats.Record(item.Route, item.Model, item.Target, item.Prompt, item.Completion, 0, 0, 20, 200,
+                    item.SessionId, item.StartedAt, item.Client, dialogId: item.DialogId, hasUsage: item.HasUsage);
             window.AllowClose(); window.Close();
             var saved = ConfigStore.Load();
             Check(saved.ShowUsageOnStartup && saved.UsageGrouping == "Session" && saved.UsageRangeIndex == 1 && saved.UsageBucketIndex == 2 && saved.UsageShowRealName && saved.UsageAliasFilter == "remember-alias" && saved.UsageTargetFilter == "remember-real", "退出保存标签、分组、范围、粒度和两种模型筛选");
@@ -217,7 +223,26 @@ internal static class Program
             Check(((ComboBox)window.FindName("UsageRangeBox")).SelectedIndex == 1 && ((ComboBox)window.FindName("BucketBox")).SelectedIndex == 2 && restoredNameBox.SelectedIndex == 1 && Equals(restoredModelBox.SelectedItem, "remember-real"), "重开恢复范围、粒度、命名及实名筛选");
             restoredNameBox.SelectedIndex = 0; Layout();
             Check(Equals(restoredModelBox.SelectedItem, "remember-alias") && Math.Abs(((Grid)window.FindName("UsageHeader")).ColumnDefinitions[0].Width.Value - expectedWidth) < 1, "重开保留独立别名筛选和调整后的列宽");
-            window.AllowClose(); window.Close(); app.Shutdown(); return 0;
+            var usageFile = (ComboBox)window.FindName("UsageFileBox");
+            Check(Equals(usageFile.SelectedItem, "usage.jsonl") && window.Title.EndsWith("1.0.6 Dev"), "Dev 界面显示当前统计文件");
+            UsageStats.Clear();
+            UsageStats.Record("test", "remember-alias", "remember-real", 7, 2, 0, 0, 12, 200, hasUsage: true);
+            var dataMenu = AppMenu.Build().Single(m => m.Items.Any(i => i.Command == "new-usage-file"));
+            Invoke("Run", dataMenu.Items.Single(i => i.Command == "new-usage-file"));
+            var archive = UsageStats.ActiveFile;
+            Check(archive != "usage.jsonl" && Equals(usageFile.SelectedItem, archive) && UsageStats.Summary(App.Config).Requests == 0, "数据菜单新建后立即显示空统计");
+            UsageStats.Record("test", "remember-alias", "remember-real", 30, 4, 0, 0, 9, 200, hasUsage: true);
+            Invoke("Run", dataMenu.Items.Single(i => i.Command == "previous-usage-file"));
+            Check(Equals(usageFile.SelectedItem, "usage.jsonl") && UsageStats.Summary(App.Config).Prompt == 7, "数据菜单切回旧统计并恢复独立总计");
+            usageFile.SelectedItem = archive;
+            Check(UsageStats.Summary(App.Config).Prompt == 30, "用量下拉切回新统计");
+            window.AllowClose(); window.Close();
+            window = new MainWindow(); window.Show(); Layout();
+            Check(Equals(((ComboBox)window.FindName("UsageFileBox")).SelectedItem, archive) && UsageStats.PreviousFile == "usage.jsonl" && UsageStats.Summary(App.Config).Prompt == 30, "重开窗口恢复活动文件和上一个文件");
+            window.AllowClose(); window.Close(); app.Shutdown();
+            forbiddenLog.Dispose();
+            System.IO.Directory.Delete(testDirectory, true);
+            return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }

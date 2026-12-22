@@ -211,7 +211,7 @@ namespace OAIRouterSetup
 
         /// <summary>
         /// 卸载默认保留的个人数据。OAIRouter 的数据全在安装目录里
-        /// （config.json、usage.jsonl、error.log，以及 backups/、logs/ 两个子目录），
+        /// 包括配置、统计文件和状态、日志与备份，
         /// 与程序文件同层 —— 保留时按「文件名或所在子目录」判定。
         /// </summary>
         public static bool IsKeptData(string filePath, string dir)
@@ -220,6 +220,7 @@ namespace OAIRouterSetup
             if (name.Equals("config.json", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("usage.jsonl", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("usage-repairs.json", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("usage-selection.json", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("error.log", StringComparison.OrdinalIgnoreCase))
                 return true;
 
@@ -227,7 +228,8 @@ namespace OAIRouterSetup
             {
                 string rel = filePath.Substring(dir.TrimEnd('\\').Length).TrimStart('\\');
                 return rel.StartsWith("backups\\", StringComparison.OrdinalIgnoreCase)
-                    || rel.StartsWith("logs\\", StringComparison.OrdinalIgnoreCase);
+                    || rel.StartsWith("logs\\", StringComparison.OrdinalIgnoreCase)
+                    || rel.StartsWith("usage-files\\", StringComparison.OrdinalIgnoreCase);
             }
             catch { return false; }
         }
@@ -812,6 +814,8 @@ namespace OAIRouterSetup
                 if (Directory.Exists(Path.Combine(dir, "logs"))) kept.Add("logs/");
                 if (File.Exists(Path.Combine(dir, "usage.jsonl"))) kept.Add("usage.jsonl");
                 if (File.Exists(Path.Combine(dir, "usage-repairs.json"))) kept.Add("usage-repairs.json");
+                if (File.Exists(Path.Combine(dir, "usage-selection.json"))) kept.Add("usage-selection.json");
+                if (Directory.Exists(Path.Combine(dir, "usage-files"))) kept.Add("usage-files/");
                 if (File.Exists(Path.Combine(dir, "error.log"))) kept.Add("error.log");
                 return kept.Count > 0 ? string.Join("、", kept.ToArray()) : "（未发现个人数据）";
             }

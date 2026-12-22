@@ -49,6 +49,7 @@ public static class Icons
         ["success"] = new P[] { new("M12 3C16.9706 3 21 7.02944 21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3Z", false), new("M8 12.2l2.9 2.9L16.2 9", false) },
         ["trash"] = new P[] { new("M3.5 6.5h17", false), new("M9 6.5V3.5h6v3", false), new("M6.15 8.65A2.16 2.16 0 0 1 8.16 6.5L15.84 6.5A2.16 2.16 0 0 1 17.85 8.65L17.15 18.85A2.16 2.16 0 0 1 14.84 21L9.16 21A2.16 2.16 0 0 1 6.85 18.85Z", false), new("M10 11v6M14 11v6", false) },
         ["warning"] = new P[] { new("M10.95 4.89A2.16 2.16 0 0 1 13.05 4.89L20.55 18.31A2.16 2.16 0 0 1 19.44 20.2L4.56 20.2A2.16 2.16 0 0 1 3.45 18.31Z", false), new("M12 9.2v5", false), new("M12 17.2h.01", false) },
+        ["wrench"] = new P[] { new("M14 6.5l3.5 3.5L21 6.5a6 6 0 0 1-7.8 7.8l-6 6a2.5 2.5 0 0 1-3.5-3.5l6-6A6 6 0 0 1 17.5 3Z", false) },
         ["window"] = new P[] { new("M5.4 4.5L18.6 4.5C19.9255 4.5 21 5.57452 21 6.9L21 17.1C21 18.4255 19.9255 19.5 18.6 19.5L5.4 19.5C4.07452 19.5 3 18.4255 3 17.1L3 6.9C3 5.57452 4.07452 4.5 5.4 4.5Z", false), new("M3 9h18", false) },
     };
 
@@ -70,10 +71,10 @@ public static class Icons
     /// </summary>
     public static double Thickness(double size) => size <= 0 ? 1.4 : Math.Max(1.4, 25.2 / size);
 
-    /// <summary>生成一个线性图标；名字不存在时返回 null（调用方自己决定怎么兜底）。</summary>
+    /// <summary>空键表示无图标；未知的非空键在正常运行时使用兜底图。</summary>
     public static UIElement? Get(string? name, Brush stroke, double size = 16)
     {
-        if (name is null) return null;
+        if (string.IsNullOrWhiteSpace(name)) return null;
         if (!Table.TryGetValue(name, out var parts))
         {
             if (FailOnMissing)

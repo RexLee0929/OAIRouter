@@ -7,7 +7,11 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../src/app/UsageStats.cs" Link="UsageStats.cs" />
+    <Compile Include="../src/app/UsageFiles.cs" Link="UsageFiles.cs" />
+    <Compile Include="../src/app/KimiCodeIdentity.cs" Link="KimiCodeIdentity.cs" />
+    <Compile Include="../src/app/KimiCodeWireEvidence.cs" Link="KimiCodeWireEvidence.cs" />
     <Compile Include="../src/app/LegacyUsageEvidence.cs" Link="LegacyUsageEvidence.cs" />
     <Compile Include="PricingRegression.cs" />
   </ItemGroup>

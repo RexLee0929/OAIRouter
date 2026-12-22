@@ -44,8 +44,9 @@ SOURCE_FILES = ["LICENSE", ".gitignore", "README.md", "CHANGELOG.md", "DEVELOPME
 SOURCE_DIRS = ["src", "tools", "releases", "tests"]
 
 # 判断「是不是同一批代码」时忽略的路径片段
-SKIP_PARTS = {"bin", "obj", ".git", ".vs", ".sync-state.json",
-              "_shots", "_shots2"}
+SKIP_PARTS = {"bin", "obj", ".git", ".vs", ".sync-state.json", "_shots", "_shots2",
+              "dev-data", "usage-files", "usage.jsonl", "usage-repairs.json", "usage-repairs.json.tmp",
+              "usage-selection.json", "usage-selection.json.tmp"}
 
 # 编译产物所在位置（相对编辑区根）
 BUILD_MAIN = "src/app/bin/Release/net10.0-windows/win-x64/publish"

@@ -351,8 +351,10 @@ internal static class Program
             return RunWorkBuddyFileDiagnostic(path);
         }
         if (args.Contains("--workbuddy-evidence-only")) return RunWorkBuddyEvidence();
+        if (args.Contains("--kimi-snapshot")) return UsageFileRegression.RunSnapshot(Check);
         try
         {
+            UsageFileRegression.Run(Check);
             CheckHeaderCorrelation();
             typeof(App).GetProperty("IsDev")!.SetValue(null, true);
             var items = (List<UsageRecord>)typeof(UsageStats).GetField("Items", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
@@ -412,7 +414,7 @@ internal static class Program
             };
             var displayGroups = UsageStats.GroupSessions(cfg, null, displayRecords, workBuddySessions: new Dictionary<string, string> { ["child"] = "display" });
             var display = displayGroups.Single(g => g.Id == "display");
-            Check(display.Total.ModelName == "" && display.Dialogs.Single(d => d.Id == "known").Key == "对话（请求标识） · 2026-10-28 12:34 · known", "已识别对话时间精确到分钟");
+            Check(display.Total.ModelName == "" && display.Dialogs.Single(d => d.Id == "known").Key == "对话（按请求 ID 分组） · 2026-10-28 12:34 · known", "已识别对话时间精确到分钟");
             Check(display.Dialogs.Single(d => d.Id == "").Key == "未识别对话 · 2026-10-28 12:34", "未识别对话时间精确到分钟");
             Check(displayGroups.Single(g => g.Id == "child").Total.Requests == 1, "旧映射参数不能触发关联");
             Check(displayGroups.Single(g => g.Id == "missing-time").Dialogs.All(d => d.Key.Contains("发起时间未知")), "缺失发起时间不使用请求完成时间替代");

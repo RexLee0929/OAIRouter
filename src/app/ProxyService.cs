@@ -201,6 +201,8 @@ public sealed class ProxyService
             var payload = isJson ? await ReadBodyAsync(ctx) : null;
             try { (client, conversationId, sessionSource, hasTraceId, hasRequestId) = IdentifyClient(ctx, payload, cfg.ClientType); }
             catch (Exception) { }
+            if (client == KimiCodeIdentity.Client)
+                dialogId = KimiCodeIdentity.Dialog(ctx.Request.Headers, conversationId);
             if (client == "workbuddy" || client == "unknown")
             {
                 try { correlation = IdentifyWorkBuddyCorrelation(ctx, payload, conversationId); }
@@ -612,13 +614,20 @@ public sealed class ProxyService
     {
         var client = (configuredClient ?? "auto").Trim().ToLowerInvariant() switch
         {
-            "workbuddy" => "workbuddy", "deepseek" or "harness" or "deepseek-harness" => "deepseek-harness", _ => "auto"
+            "workbuddy" => "workbuddy", "deepseek" or "harness" or "deepseek-harness" => "deepseek-harness",
+            KimiCodeIdentity.Client => KimiCodeIdentity.Client, _ => "auto"
         };
         if (client == "auto")
         {
             var agent = ctx.Request.Headers.UserAgent.ToString();
-            client = agent.Contains("workbuddy", StringComparison.OrdinalIgnoreCase) ? "workbuddy"
+            client = KimiCodeIdentity.Matches(ctx.Request.Headers) ? KimiCodeIdentity.Client
+                : agent.Contains("workbuddy", StringComparison.OrdinalIgnoreCase) ? "workbuddy"
                 : agent.Contains("deepseek", StringComparison.OrdinalIgnoreCase) && agent.Contains("harness", StringComparison.OrdinalIgnoreCase) ? "deepseek-harness" : "unknown";
+        }
+        if (client == KimiCodeIdentity.Client)
+        {
+            var (sessionId, source) = KimiCodeIdentity.Session(payload);
+            return (client, sessionId, source, false, false);
         }
 
         var ids = ReadWorkBuddyIds(ctx, payload);
@@ -1001,6 +1010,8 @@ public sealed class ProxyService
 
     private static void CopyAuth(HttpContext ctx, HttpRequestMessage req, RouteRule route)
     {
+        if (ctx.Request.Headers.TryGetValue("User-Agent", out var userAgent))
+            req.Headers.TryAddWithoutValidation("User-Agent", userAgent.ToArray());
         var authorization = ctx.Request.Headers.Authorization.ToString();
         if (!string.IsNullOrEmpty(route.ProtectedUpstreamKey))
         {

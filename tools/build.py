@@ -57,8 +57,9 @@ SETUP_EXE = f"OAIRouter-{VERSION}-setup.exe"
 SKIP_EXT = {".pdb", ".xml", ".zip"}
 # 运行时产生的文件绝不能进安装包：会把开发者本机的数据带给用户。
 # OAIRouter 运行后可能在发布目录旁生成 backups/、logs/，也必须整目录排除。
-SKIP_NAMES = {"config.json", "error.log", "usage.jsonl", "usage-repairs.json", "usage-repairs.json.tmp"}
-SKIP_DIRS = {"backups", "logs", "dev-data"}
+SKIP_NAMES = {"config.json", "error.log", "usage.jsonl", "usage-repairs.json", "usage-repairs.json.tmp",
+              "usage-selection.json", "usage-selection.json.tmp"}
+SKIP_DIRS = {"backups", "logs", "dev-data", "usage-files"}
 
 
 def wanted(p: Path) -> bool:

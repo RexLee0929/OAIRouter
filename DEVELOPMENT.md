@@ -43,7 +43,9 @@ dotnet build src/installer -c Release
 - **加一种转发模式**：`ProxyService.cs` 的模式分派与端点识别 → `Translator.cs` 的翻译实现 → 上游配置与映射行的模式下拉数据源。原生端点和翻译端点走不同分支，统计口径以「生成请求」为准。
 - **改用量解析**：`ProxyService` 的 `TokenCount` / `ReadUsage` / `UsageSniffer` 与 `Translator.MapUsage` 必须同时改；缓存读、写要夹取到输入 token，SSE 只认完整帧，未报告与未知用量通过 `UsageRecord.HasUsage` 区分。不要让统计解析影响字节级转发。
 - **改上游认证或余额查询**：同时检查 `UpstreamSettingsWindow.cs`、`SecretProtection.cs`、`ProxyService.CopyAuth` 和 `PriceSyncWindow`；凭据迁移、地址校验及同源限制须一并验证。
-- **改会话统计或导出**：检查 `ProxyService` 的入站标识提取与进程内 HMAC、`UsageStats` 的父子关联和冲突处理与 `usage-repairs.json`、`LegacyUsageEvidence` 的只读历史推断，以及 `MainWindow` 的时间、模型筛选、展开状态持久化和 CSV 导出。验证缺失、冲突、跨进程、跨窗口候选与旧数据场景；请求标识不是已证实的用户轮次。
+- **改会话统计或导出**：检查 `ProxyService` 的入站标识提取与 WorkBuddy 进程内 HMAC、`KimiCodeIdentity` 的会话键和用户输入摘要、`UsageStats` 的父子关联和冲突处理与 `usage-repairs.json`、`LegacyUsageEvidence` 的只读历史推断，以及 `MainWindow` 的时间、模型筛选、展开状态持久化和 CSV 导出。验证缺失、冲突、跨进程、跨窗口候选与旧数据场景；请求标识不是已证实的用户轮次。
+- **改统计文件或修复数据**：`UsageFiles.cs` 管新建、切换、上一个文件、`usage-selection.json` 与每文件修复路径（默认 `usage-repairs.json`，新建统计文件为同名 `.repairs.json`）；改运行数据清单时同步更新 `tools/build.py` 的 `SKIP_NAMES` / `SKIP_DIRS`、`tools/sync_to_code.py` 的 `SKIP_PARTS` 与安装器 `Program.IsKeptData` 的卸载保留列表。回归需覆盖选择持久化、上一个文件、只清空当前文件、链接拒绝与状态文件写入失败。
+- **改 Kimi Code 轮次补全**：`KimiCodeWireEvidence` 只读解析 `~/.kimi-code/sessions`（可用 `KIMI_CODE_HOME` 覆盖）下的 `agents/main/wire.jsonl`，按会话、模型、Token 与时间唯一匹配补齐缺失的轮次摘要；不修改源文件，原始标识只保留摘要。验证唯一匹配、重复证据、后台轮次与模型不符时保持未识别。
 - **增加程序目录里的运行数据**：除了 `ConfigStore` 与清理逻辑，还要检查 `tools/build.py` 的 `SKIP_NAMES`，避免本地生成的文件被打进 payload；同时确认它是否随配置导出或「重置程序数据」一起处理。
 - **改配色**：语义色固定在 `Accent.cs`（错误红 / 警告橙黄），强调色由 `app.ico` 主色 HSL 分桶派生，换图标整套界面跟着换——别把具体色值写死在别处。
 
@@ -66,9 +68,12 @@ src/
     ProxyService.cs   核心代理：前缀路由、三种模式、原生 /responses、SSE 流转发、生成请求计数与用量嗅探
     Translator.cs     Chat Completions <-> Responses 请求/响应/SSE 翻译与用量字段映射
     MainWindow.*      主界面（服务、统计、路由、映射、日志五块）+ 映射表 / 修复数据弹窗
-    AppMenu.cs        菜单数据（五菜单，图标为内联 Path）
+    AppMenu.cs        菜单数据；Icons.cs 从 Public Assets/icons/Unified 取统一图标路径
+    KimiCodeIdentity.cs  读取 Kimi Code OpenAI 协议的会话键与用户输入标识
+    KimiCodeWireEvidence.cs  只读解析 Kimi Code 本地会话记录，为缺失轮次标识的请求补全摘要
     Config.cs         配置模型与存取（config.json、启动备份 10 份、种子数据）
-    UsageStats.cs     用量记录、会话分组、usage-repairs.json 修正、用量状态、CSV 导出与计价引擎
+    UsageStats.cs     用量记录、会话分组、用量状态、CSV 导出与计价引擎
+    UsageFiles.cs     统计文件：新建、切换、上一个文件、usage-selection.json 与每文件修复路径
     LegacyUsageEvidence.cs  从已有诊断记录只读补充历史关联证据与修复候选
     WorkBuddyLogEvidence.cs  客户端日志解析器，仅用于独立测试，运行界面不读取客户端日志
     UpstreamSettingsWindow.cs  上游、余额与密钥配置
@@ -114,7 +119,7 @@ dotnet run --project src/app -c Release -- --test-icons
 
 主窗口核心链路仍需单独验证：启动服务 → 客户端发一条流式请求 → 看概览与用量 → 停止服务。
 
-改过统计或界面后还要手工过一遍：在「模型映射」点「打开映射表」编辑一行，确认主页面同步变化；在「数据 → 修复数据」看预览计数，应用后再撤销，确认明细与 CSV 都跟着变；切换分组、时间范围和模型筛选后重启程序，确认上次选择被恢复；导出 CSV 检查「用量状态」列和未知用量的空值。可选时间范围对全部分组生效，时间桶只出现在时间分组。
+改过统计或界面后还要手工过一遍：在「模型映射」点「打开映射表」编辑一行，确认主页面同步变化；在「数据 → 修复数据」看预览计数，应用后再撤销，确认明细与 CSV 都跟着变；在「数据 → 新建统计文件」建一份新统计文件，记录用量后经「切回上一个统计文件」与用量页「统计文件」下拉来回切换，确认两份统计和修复数据独立、重启沿用选择且重置只清空当前文件；切换分组、时间范围和模型筛选后重启程序，确认上次选择被恢复；导出 CSV 检查「用量状态」列和未知用量的空值。可选时间范围对全部分组生效，时间桶只出现在时间分组。Kimi Code 的逐轮统计与本地记录补全可用隔离统计副本和 `KIMI_CODE_HOME` 指向的合成会话目录验证。
 
 安装器界面用离屏截图确认：
 
@@ -134,6 +139,7 @@ python tools/shot_installer.py artifacts/OAIRouter-<版本>-setup.exe <输出目
 - **流式转发不能设整体超时**：SSE 可能持续几分钟，`HttpClient.Timeout` 必须无限，只靠 20 秒连接超时 + 5 分钟连接池兜底。改动 `ProxyService` 时别顺手加回超时。
 - **单实例 Mutex 名按安装目录散列**：`OAIRouter.<目录MD5前8位>.mutex`，不同程序目录的实例互不冲突，可以同时各跑一个。再次启动通过 `EventWaitHandle` 唤醒已有实例，不是开新窗口。
 - **`sync_icon.py` 拷贝目标与 csproj 引用不一致**：脚本把图标拷到项目根，csproj 引用的是 `src/app/app.ico` 与 `src/installer/app.ico`，拷完要手动挪。
+- **统计文件路径受管**：只接受 `usage.jsonl` 与 `usage-files/usage-<日期>-<时间>-<12位十六进制>.jsonl`，统计目录、状态文件与修复文件都拒绝重解析点（符号链接 / 联接）。`usage-selection.json` 记录活动文件与上一个文件，写入走同目录临时文件替换；每份统计文件的修复记录跟随该文件（新建文件为同名 `.repairs.json`），不要再假设修复路径只有根目录的 `usage-repairs.json`。新增运行时文件或目录时，同时更新 `build.py` 的 `SKIP_NAMES` / `SKIP_DIRS`、`sync_to_code.py` 的 `SKIP_PARTS` 和安装器卸载保留列表。
 
 ## 同步到发布区
 

@@ -52,6 +52,14 @@ public static class UiRender
             // 预期：未知键不能由 arrow-right 兜底图掩盖。
         }
 
+        if (Icons.Get("", Brushes.Black, 16) is not null || Icons.Get(null, Brushes.Black, 16) is not null)
+            failures.Add("空图标键应保留空位");
+        var menu = AppMenu.Build().SelectMany(group => group.Items).ToList();
+        foreach (var item in menu.Where(item => item.Icon is not null))
+            if (!Icons.Keys.Contains(item.Icon!)) failures.Add($"菜单 {item.Command} 使用未知图标：「{item.Icon}」");
+        if (menu.Single(item => item.Command == "repair-usage").Icon != "wrench")
+            failures.Add("修复数据菜单缺少 wrench 图标");
+
         foreach (var key in Icons.Keys)
         {
             total++;
