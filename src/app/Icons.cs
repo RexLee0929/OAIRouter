@@ -28,6 +28,7 @@ public static class Icons
     static readonly Dictionary<string, P[]> Table = new()
     {
         ["about"] = new P[] { new("M12 3C16.9706 3 21 7.02944 21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3Z", false), new("M12 3v3.2M12 17.8V21M3 12h3.2M17.8 12H21", false), new("M12 11v5.5", false), new("M12 8h.01", false) },
+        ["arrow-down"] = new P[] { new("M12 3.5V20", false), new("M6 14l6 6 6-6", false) },
         ["arrow-right"] = new P[] { new("M4 12h15", false), new("M13.5 6.5L20 12l-6.5 5.5", false) },
         ["check"] = new P[] { new("M4.5 12.5l5 5L19.5 7", false) },
         ["chevron-down"] = new P[] { new("M6 9.5l6 6 6-6", false) },
@@ -40,6 +41,8 @@ public static class Icons
         ["info"] = new P[] { new("M12 3C16.9706 3 21 7.02944 21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3Z", false), new("M12 11.2v5.8", false), new("M12 7.8h.01", false) },
         ["list"] = new P[] { new("M8.5 6h12.5M8.5 12h12.5M8.5 18h12.5", false), new("M4 6h.01", false), new("M4 12h.01", false), new("M4 18h.01", false) },
         ["mail"] = new P[] { new("M5.4 5.5L18.6 5.5C19.9255 5.5 21 6.57452 21 7.9L21 16.1C21 17.4255 19.9255 18.5 18.6 18.5L5.4 18.5C4.07452 18.5 3 17.4255 3 16.1L3 7.9C3 6.57452 4.07452 5.5 5.4 5.5Z", false), new("M3.4 7.2l7.4 5.3a2 2 0 0 0 2.4 0l7.4-5.3", false) },
+        ["replace"] = new P[] { new("M3.5 8.5h13.5", false), new("M14 5.5l3 3-3 3", false), new("M20.5 15.5H7", false), new("M10 12.5l-3 3 3 3", false) },
+        ["sliders"] = new P[] { new("M7 3.5v5.5M7 13.5v7", false), new("M12 3.5v8.5M12 16.5v4", false), new("M17 3.5v2.5M17 10.5v10", false), new("M7 9.3a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4Z", false), new("M12 12.3a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4Z", false), new("M17 6.3a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4Z", false) },
         ["play"] = new P[] { new("M8 5.92A1.92 1.92 0 0 1 9.6 5.07L18.4 10.93A1.92 1.92 0 0 1 18.4 13.07L9.6 18.93A1.92 1.92 0 0 1 8 18.08Z", false) },
         ["plus"] = new P[] { new("M12 4.5v15M4.5 12h15", false) },
         ["power"] = new P[] { new("M12 3.5v8", false), new("M7.8 6.8a7 7 0 1 0 8.4 0", false) },

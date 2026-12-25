@@ -22,28 +22,6 @@
             <sys:String>chat</sys:String>
             <sys:String>rewrite</sys:String>
         </x:Array>
-        <Style x:Key="RouteColumnThumb" TargetType="Thumb">
-            <Setter Property="Width" Value="10" />
-            <Setter Property="HorizontalAlignment" Value="Right" />
-            <Setter Property="Cursor" Value="SizeWE" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Thumb">
-                        <Grid Background="Transparent">
-                            <Border x:Name="Divider" Width="1" Height="14" Background="#D4DEE9" />
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Divider" Property="Background" Value="#8EA9C4" />
-                            </Trigger>
-                            <Trigger Property="IsDragging" Value="True">
-                                <Setter TargetName="Divider" Property="Background" Value="#6C8FAC" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
     </Window.Resources>
 
     <Grid>
@@ -60,22 +38,29 @@
         <Popup x:Name="MenuPopup" StaysOpen="False" AllowsTransparency="True"
                Placement="Bottom" VerticalOffset="3" PopupAnimation="Fade" />
 
-        <!-- 内容区：一屏放下，只有内部小区域滚动 -->
+        <!-- 内容区：一屏放下，只有内部小区域滚动。
+             五块（服务 / 请求统计 / 上游配置 / 模型映射 / 运行日志）都可用分隔条拖动宽高：
+             · 顶部：服务 | 请求统计
+             · 主体左列：上游配置 / 运行日志；右列：模型映射（跨两行，占满左侧两块的高度）
+             比例存在 MainLayout；最小尺寸由各定义上的 MinWidth / MinHeight 夹取，拖动不会把任何一块挤没。 -->
         <Grid Grid.Row="1" Margin="14,4,14,8">
             <Grid.RowDefinitions>
+                <RowDefinition x:Name="TopRow" Height="310*" MinHeight="296" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="1.15*" />
-                <RowDefinition Height="*" />
+                <RowDefinition x:Name="BodyRow" Height="410*" MinHeight="260" />
             </Grid.RowDefinitions>
 
             <!-- 顶部：服务 + 统计 -->
             <Grid Grid.Row="0">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="392" />
-                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition x:Name="ServiceCol" Width="392*" MinWidth="330" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="StatsCol" Width="850*" MinWidth="300" />
                 </Grid.ColumnDefinitions>
 
-                <Border x:Name="ServiceCard" Grid.Column="0" Style="{StaticResource Card}" VerticalAlignment="Top">
+                <Border x:Name="ServiceCard" Grid.Column="0" Style="{StaticResource Card}">
+                    <!-- 内容超出卡片（诊断路径换行变多或把模块拖小）时滚动，不再被卡片底边裁掉 -->
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
                         <TextBlock Text="服务" Style="{StaticResource H1}" />
 
@@ -118,10 +103,13 @@
                                   Margin="0,14,0,0" FontSize="12" Foreground="#5C5C5C"
                                   Checked="OnAutoStartChanged" Unchecked="OnAutoStartChanged" />
                     </StackPanel>
+                    </ScrollViewer>
                 </Border>
 
-                <Border x:Name="StatsCard" Grid.Column="1" Style="{StaticResource Card}" Margin="12,0,0,0"
-                        Height="{Binding ActualHeight, ElementName=ServiceCard}" VerticalAlignment="Top">
+                <Thumb x:Name="TopColSplitter" Grid.Column="1" Style="{StaticResource ColSplitterThumb}"
+                       ToolTip="拖动调整「服务」与「请求统计」的宽度" DragDelta="OnTopColSplitterDrag" DragCompleted="OnLayoutSplitterDone" />
+
+                <Border x:Name="StatsCard" Grid.Column="2" Style="{StaticResource Card}">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -291,14 +279,23 @@
                 </Border>
             </Grid>
 
-            <!-- 中部：路由表 + 映射表 -->
-            <Grid Grid.Row="1" Margin="0,12,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="1.3*" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
+            <Thumb x:Name="TopRowSplitter" Grid.Row="1" Style="{StaticResource RowSplitterThumb}"
+                   ToolTip="拖动调整顶部（服务 / 请求统计）与下方模块的高度" DragDelta="OnTopRowSplitterDrag" DragCompleted="OnLayoutSplitterDone" />
 
-                <Border Grid.Column="0" Style="{StaticResource Card}" Padding="14,12,14,10">
+            <!-- 主体：左列 = 上游配置 + 运行日志；右列 = 模型映射（跨两行） -->
+            <Grid Grid.Row="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="LeftCol" Width="707*" MinWidth="360" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="RightCol" Width="544*" MinWidth="300" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition x:Name="UpstreamRow" Height="215*" MinHeight="140" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition x:Name="LogRow" Height="235*" MinHeight="110" />
+                </Grid.RowDefinitions>
+
+                <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource Card}" Padding="14,12,14,10">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -444,10 +441,15 @@
                     </Grid>
                 </Border>
 
-                <Border x:Name="MappingCard" Grid.Column="1" Style="{StaticResource Card}" Padding="14,12,14,10" Margin="12,0,0,0">
-                    <Border.Resources><DataTemplate x:Key="MappingEditorTemplate">                    <Grid>
+                <Thumb x:Name="LeftRowSplitter" Grid.Row="1" Grid.Column="0" Style="{StaticResource RowSplitterThumb}"
+                       ToolTip="拖动调整「上游配置」与「运行日志」的高度" DragDelta="OnLeftRowSplitterDrag" DragCompleted="OnLayoutSplitterDone" />
+
+                <Thumb x:Name="BodyColSplitter" Grid.Row="0" Grid.RowSpan="3" Grid.Column="1" Style="{StaticResource ColSplitterThumb}"
+                       ToolTip="拖动调整左侧（上游配置 / 运行日志）与「模型映射」的宽度" DragDelta="OnBodyColSplitterDrag" DragCompleted="OnLayoutSplitterDone" />
+
+                <Border x:Name="MappingCard" Grid.Row="0" Grid.RowSpan="3" Grid.Column="2" Style="{StaticResource Card}" Padding="14,12,14,10">
+                    <Grid>
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
@@ -465,120 +467,51 @@
                             </StackPanel>
                         </Grid>
 
-                        <ScrollViewer x:Name="MapHeaderScroll" Grid.Row="1" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
-                        <Grid x:Name="MapHeader" Height="26" Margin="0,0,0,2" HorizontalAlignment="Left">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="150" />
-                                <ColumnDefinition Width="150" />
-                                <ColumnDefinition Width="106" />
-                                <ColumnDefinition Width="30" />
-                                <ColumnDefinition Width="30" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="别名" Style="{StaticResource Hint}" Margin="8,0,0,0" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="1" Text="实际名称" Style="{StaticResource Hint}" Margin="8,0,0,0" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="2" Text="模式" Style="{StaticResource Hint}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                       ToolTip="留空跟随路由；可单独指定 responses / chat / rewrite" />
-                            <Thumb Grid.Column="0" Style="{StaticResource RouteColumnThumb}" ToolTip="拖动调整列宽" DragDelta="OnMapColumnDrag" DragCompleted="OnMapColumnResize" />
-                            <Thumb Grid.Column="1" Style="{StaticResource RouteColumnThumb}" ToolTip="拖动调整列宽" DragDelta="OnMapColumnDrag" DragCompleted="OnMapColumnResize" />
-                            <Thumb Grid.Column="2" Style="{StaticResource RouteColumnThumb}" ToolTip="拖动调整列宽" DragDelta="OnMapColumnDrag" DragCompleted="OnMapColumnResize" />
-                        </Grid>
-                        </ScrollViewer>
-
-                        <ScrollViewer x:Name="MapScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto"
-                                      HorizontalScrollBarVisibility="Auto" ScrollChanged="OnTableScroll">
-                            <Grid>
-                                <ItemsControl x:Name="MapItems">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Grid Height="34" PreviewKeyDown="OnMapKeyDown">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="{Binding ColumnDefinitions[0].Width, ElementName=MapHeader}" />
-                                                    <ColumnDefinition Width="{Binding ColumnDefinitions[1].Width, ElementName=MapHeader}" />
-                                                    <ColumnDefinition Width="{Binding ColumnDefinitions[2].Width, ElementName=MapHeader}" />
-                                                    <ColumnDefinition Width="30" />
-                                                    <ColumnDefinition Width="30" />
-                                                </Grid.ColumnDefinitions>
-
-                                                <Grid Grid.Column="0">
-                                                    <TextBlock Style="{StaticResource CellText}" Text="{Binding Alias}" ToolTip="{Binding Alias}"
-                                                               Visibility="{Binding IsEditing, Converter={StaticResource InverseBoolToVis}}" />
-                                                    <TextBox Style="{StaticResource CellInput}"
-                                                             Text="{Binding Alias, UpdateSourceTrigger=PropertyChanged}"
-                                                             Visibility="{Binding IsEditing, Converter={StaticResource BoolToVis}}" />
-                                                </Grid>
-                                                <Grid Grid.Column="1">
-                                                    <TextBlock Style="{StaticResource CellText}" Text="{Binding Target}" ToolTip="{Binding Target}"
-                                                               Visibility="{Binding IsEditing, Converter={StaticResource InverseBoolToVis}}" />
-                                                    <ComboBox Style="{StaticResource CellCombo}" Margin="4,0,4,0"
-                                                              IsEditable="True"
-                                                              ItemsSource="{Binding DataContext.ModelOptions, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                              Text="{Binding Target, UpdateSourceTrigger=PropertyChanged}"
-                                                              Visibility="{Binding IsEditing, Converter={StaticResource BoolToVis}}"
-                                                              ToolTip="从模型库选择，或直接输入" />
-                                                </Grid>
-
-                                                <Button Grid.Column="3" Style="{StaticResource RowBtn}" Click="OnToggleEditMap"
-                                                        ToolTip="编辑这一行"
-                                                        Visibility="{Binding IsEditing, Converter={StaticResource InverseBoolToVis}}">
-                                                    <ui:IconView Icon="edit" IconSize="13"
-                                                                 IconBrush="{StaticResource SubBrush}" />
-                                                </Button>
-                                                <Button Grid.Column="3" Style="{StaticResource RowBtn}" Click="OnToggleEditMap"
-                                                        ToolTip="完成编辑"
-                                                        Visibility="{Binding IsEditing, Converter={StaticResource BoolToVis}}">
-                                                    <ui:IconView Icon="check" IconSize="13"
-                                                                 IconBrush="{DynamicResource AccentBrush}" />
-                                                </Button>
-
-                                                <ComboBox Grid.Column="2" Style="{StaticResource CellCombo}" Margin="4,0,4,0"
-                                                          IsEditable="True"
-                                                          ItemsSource="{Binding DataContext.ModeOptions, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                          Text="{Binding ModeDisplay, UpdateSourceTrigger=PropertyChanged}"
-                                                          ToolTip="留空=跟随路由；可单独指定 responses / chat / rewrite" />
-
-                                                <Button Grid.Column="4" Style="{StaticResource RowDelete}"
-                                                        Click="OnRemoveMapRow" ToolTip="删除这条映射" />
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <TextBlock x:Name="MapEmpty" Text="暂无映射，点击右上角「添加」"
-                                           Style="{StaticResource Hint}" Margin="8,8,0,0" Visibility="Collapsed" />
-                            </Grid>
-                        </ScrollViewer>
+                        <local:MappingTableView x:Name="MappingView" Grid.Row="1" />
                     </Grid>
-</DataTemplate></Border.Resources>
+                </Border>
+                <!-- 运行日志：与上游配置同列同宽，右侧空出的高度归模型映射 -->
+                <Border Grid.Row="2" Grid.Column="0" Style="{StaticResource Card}" Padding="14,12,14,10">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="运行日志" Style="{StaticResource H1}" VerticalAlignment="Center" />
+                            <ToggleButton x:Name="AutoScrollButton" Grid.Column="1" Style="{StaticResource PillToggle}" Margin="10,0,0,0"
+                                          Checked="OnAutoScrollToggled" Unchecked="OnAutoScrollToggled"
+                                          ToolTip="自动滚动到最新日志（与「视图 → 自动滚动日志」同步）">
+                                <StackPanel Orientation="Horizontal">
+                                    <ui:IconView Icon="arrow-down" IconSize="12"
+                                                 IconBrush="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" />
+                                    <TextBlock Text="自动滚动" Margin="4,0,0,0" />
+                                </StackPanel>
+                            </ToggleButton>
+                            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="ClearLogButton" Content="清空" Style="{StaticResource GhostButton}"
+                                        Padding="10,4" Click="OnClearLog" ToolTip="清空运行日志（再点一次确认）" />
+                                <Button Content="打开日志文件" Style="{StaticResource GhostButton}" Padding="10,4" Margin="6,0,0,0" Click="OnOpenLogFile" />
+                            </StackPanel>
+                        </Grid>
+                        <ListBox x:Name="LogList" Grid.Row="1" Style="{StaticResource LogList}"
+                                 ItemContainerStyle="{StaticResource LogItemStyle}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Line}"
+                                               Foreground="{Binding Kind, Converter={StaticResource LevelToBrush}}" />
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
                 </Border>
             </Grid>
-
-            <!-- 运行日志 -->
-            <Border Grid.Row="2" Style="{StaticResource Card}" Padding="14,12,14,10" Margin="0,12,0,0">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <Grid Grid.Row="0" Margin="0,0,0,6">
-                        <TextBlock Text="运行日志" Style="{StaticResource H1}" VerticalAlignment="Center" />
-                        <TextBlock Text="只记录时间、路由、模型、状态与耗时，不含密钥与对话内容"
-                                   Style="{StaticResource Hint}" Margin="76,2,0,0" VerticalAlignment="Center" />
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button x:Name="ClearLogButton" Content="清空" Style="{StaticResource GhostButton}"
-                                    Padding="10,4" Click="OnClearLog" ToolTip="清空运行日志（再点一次确认）" />
-                            <Button Content="打开日志文件" Style="{StaticResource GhostButton}" Padding="10,4" Margin="6,0,0,0" Click="OnOpenLogFile" />
-                        </StackPanel>
-                    </Grid>
-                    <ListBox x:Name="LogList" Grid.Row="1" Style="{StaticResource LogList}"
-                             ItemContainerStyle="{StaticResource LogItemStyle}">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding Line}"
-                                           Foreground="{Binding Kind, Converter={StaticResource LevelToBrush}}" />
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                </Grid>
-            </Border>
         </Grid>
 
         <!-- 状态栏：只放运行时状态 -->

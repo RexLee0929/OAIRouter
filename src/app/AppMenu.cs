@@ -57,6 +57,8 @@ public static class AppMenu
                 MenuItemData.Sep(),
                 MenuItemData.Of("价格设置", "pricing", "coin"),
                 MenuItemData.Of("模型库", "models", "list"),
+                MenuItemData.Of("模型映射", "mappings", "replace"),
+                MenuItemData.Of("模型配置", "model-configs", "sliders"),
                 MenuItemData.Sep(),
                 MenuItemData.Of("恢复默认规则", "reset-routes", "restart"),
             },

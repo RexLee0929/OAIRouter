@@ -224,7 +224,7 @@ internal static class Program
             restoredNameBox.SelectedIndex = 0; Layout();
             Check(Equals(restoredModelBox.SelectedItem, "remember-alias") && Math.Abs(((Grid)window.FindName("UsageHeader")).ColumnDefinitions[0].Width.Value - expectedWidth) < 1, "重开保留独立别名筛选和调整后的列宽");
             var usageFile = (ComboBox)window.FindName("UsageFileBox");
-            Check(Equals(usageFile.SelectedItem, "usage.jsonl") && window.Title.EndsWith("1.0.6 Dev"), "Dev 界面显示当前统计文件");
+            Check(Equals(usageFile.SelectedItem, "usage.jsonl") && window.Title.EndsWith($"{Brand.Version} Dev"), "Dev 界面显示当前统计文件");
             UsageStats.Clear();
             UsageStats.Record("test", "remember-alias", "remember-real", 7, 2, 0, 0, 12, 200, hasUsage: true);
             var dataMenu = AppMenu.Build().Single(m => m.Items.Any(i => i.Command == "new-usage-file"));

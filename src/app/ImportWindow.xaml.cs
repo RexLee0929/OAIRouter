@@ -12,13 +12,14 @@ public sealed class ImportSelection
     public bool Maps { get; init; }
     public bool Pricing { get; init; }
     public bool Models { get; init; }
+    public bool ModelConfigs { get; init; }
     public bool Settings { get; init; }
 }
 
 public partial class ImportWindow : DialogWindow
 {
-    /// <summary>勾选框本体 13px + 与文字的间距 4px（WPF 默认模板）。这段占位不随文案变，所以是常量。</summary>
-    private const double CheckBoxGlyph = 17;
+    /// <summary>勾选框本体 16px + 与文字的间距 7px（Theme.xaml 的 CheckBox 模板）。这段占位不随文案变，所以是常量。</summary>
+    private const double CheckBoxGlyph = 23;
 
     public ImportSelection Selection { get; private set; } = new();
 
@@ -31,6 +32,7 @@ public partial class ImportWindow : DialogWindow
         ChkMaps.Tag = incoming.ModelMap.Count;
         ChkPricing.Tag = incoming.Pricing.Count;
         ChkModels.Tag = incoming.Models.Count;
+        ChkModelConfigs.Tag = incoming.ModelConfigs.Count;
 
         Shell.PrimaryInvoked += (_, _) =>
         {
@@ -40,6 +42,7 @@ public partial class ImportWindow : DialogWindow
                 Maps = ChkMaps.IsChecked == true,
                 Pricing = ChkPricing.IsChecked == true,
                 Models = ChkModels.IsChecked == true,
+                ModelConfigs = ChkModelConfigs.IsChecked == true,
                 Settings = ChkSettings.IsChecked == true,
             };
             DialogResult = true;
@@ -66,7 +69,7 @@ public partial class ImportWindow : DialogWindow
             new(Hint.Text, 11.5, FontWeights.Normal),
         };
 
-        foreach (var box in new[] { ChkRoutes, ChkMaps, ChkPricing, ChkModels, ChkSettings })
+        foreach (var box in new[] { ChkRoutes, ChkMaps, ChkPricing, ChkModels, ChkModelConfigs, ChkSettings })
             lines.Add(new DialogLine(LabelOf(box), 12, FontWeights.Normal, CheckBoxGlyph));
 
         var widest = DialogMetrics.WidestText(lines, FontFamily, dpi);

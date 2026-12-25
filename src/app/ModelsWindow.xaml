@@ -3,10 +3,12 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="clr-namespace:OAIRouter.Ui"
         Title="模型库"
-        Width="520" Height="580" MinWidth="420" MinHeight="420"
+        Width="600" Height="600" MinWidth="460" MinHeight="440"
         Background="#F2F6FB" FontFamily="Microsoft YaHei UI"
         WindowStartupLocation="CenterOwner">
 
+    <!-- 模型库：每行模型右侧列出全部上游，可勾选该模型可用的上游（可多选，也可不选）。
+         勾选结果先落在草稿上，点「保存」才写回配置；模型配置与模型映射按这里勾选的上游自动对应。 -->
     <Grid Margin="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -22,30 +24,46 @@
                     <Button Content="添加" Style="{StaticResource PrimaryButton}" Padding="14,6" Margin="8,0,0,0"
                             Click="OnAdd" />
                 </StackPanel>
+                <TextBlock x:Name="LibraryHint" Style="{StaticResource Hint}" Margin="0,8,0,0" TextWrapping="Wrap"
+                           Text="勾选模型可用的上游（可多选，也可不选）；模型配置与模型映射会按这里勾选的上游自动对应" />
                 <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                     <Button x:Name="SortBtn" Content="名称 ↑" Style="{StaticResource GhostButton}" Padding="10,4"
                             Click="OnSort" />
                     <Button Content="从用量导入" Style="{StaticResource GhostButton}" Padding="10,4" Margin="6,0,0,0" Click="OnImportUsage" />
                     <Button Content="恢复默认" Style="{StaticResource GhostButton}" Padding="10,4" Margin="6,0,0,0" Click="OnRestoreDefault" />
-                    <TextBlock Text="这里维护的模型会出现在价格表和映射表的下拉里" Style="{StaticResource Hint}"
-                               Margin="10,0,0,0" VerticalAlignment="Center" />
                 </StackPanel>
             </StackPanel>
         </Border>
 
         <Border Grid.Row="1" Style="{StaticResource Card}" Padding="6" Margin="0,12,0,0">
             <ListBox x:Name="ModelList" BorderThickness="0" Background="Transparent"
-                     ItemContainerStyle="{StaticResource LogItemStyle}">
+                     ItemContainerStyle="{StaticResource LogItemStyle}"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <ListBox.ItemTemplate>
                     <DataTemplate>
-                        <Grid Height="26">
+                        <Grid Margin="0,3,0,3">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="180" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="28" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{Binding}" Style="{StaticResource CellText}" VerticalAlignment="Center" />
-                            <Button Grid.Column="1" Style="{StaticResource RowDelete}" Click="OnRemove"
-                                    Tag="{Binding}" ToolTip="从模型库移除" />
+                            <TextBlock Grid.Column="0" Text="{Binding Name}" Style="{StaticResource CellText}"
+                                       VerticalAlignment="Top" Margin="8,5,0,0" ToolTip="{Binding Name}" />
+                            <ItemsControl Grid.Column="1" ItemsSource="{Binding Routes}" VerticalAlignment="Center">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <CheckBox Content="{Binding Display}" IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                                  Margin="0,2,12,2" ToolTip="{Binding Tip}" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Button Grid.Column="2" Style="{StaticResource RowDelete}" Click="OnRemove"
+                                    Tag="{Binding}" ToolTip="从模型库移除" VerticalAlignment="Top" Margin="0,3,0,0" />
                         </Grid>
                     </DataTemplate>
                 </ListBox.ItemTemplate>
@@ -54,8 +72,10 @@
 
         <Grid Grid.Row="2" Margin="0,12,0,0">
             <TextBlock x:Name="StatusText" Style="{StaticResource Hint}" VerticalAlignment="Center" />
-            <Button Content="关闭" Style="{StaticResource PrimaryButton}" Width="96"
-                    HorizontalAlignment="Right" Click="OnClose" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="取消" Style="{StaticResource GhostButton}" Width="84" Click="OnCancel" />
+                <Button Content="保存" Style="{StaticResource PrimaryButton}" Width="96" Margin="8,0,0,0" Click="OnSave" />
+            </StackPanel>
         </Grid>
     </Grid>
 </Window>

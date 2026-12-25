@@ -1,0 +1,94 @@
+<ui:DialogWindow x:Class="OAIRouter.PriceEditWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="clr-namespace:OAIRouter.Ui"
+        Title="添加价格"
+        Width="620" Height="720" UseLayoutRounding="True" SnapsToDevicePixels="True">
+
+    <!-- 价格添加 / 编辑窗口：与模型编辑窗口同一套表单版式（标签在上、控件在下、底部取消/保存）。
+         只编辑草稿副本，点「保存」后由价格设置窗口写回。 -->
+    <ui:DialogShell x:Name="Shell" Style="{StaticResource DialogShell}"
+                    Kind="Info" Headline="添加价格" PrimaryText="保存" SecondaryText="取消">
+        <DockPanel>
+            <TextBlock x:Name="ErrorText" DockPanel.Dock="Bottom" Foreground="{StaticResource ErrorBrush}"
+                       FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+
+            <ScrollViewer x:Name="FormScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="0,0,6,0">
+
+                    <TextBlock Text="路由" Style="{StaticResource FieldLabel}" />
+                    <ComboBox x:Name="RouteBox" Style="{StaticResource CellCombo}" Height="32" IsEditable="True"
+                              ToolTip="选已添加的路由；* 表示全部" />
+                    <TextBlock Text="选已添加的路由；* 表示全部上游" Style="{StaticResource Hint}" Margin="0,6,0,14" />
+
+                    <TextBlock Text="模型" Style="{StaticResource FieldLabel}" />
+                    <ComboBox x:Name="ModelBox" Style="{StaticResource CellCombo}" Height="32" IsEditable="True"
+                              ToolTip="从模型库选择或直接输入；* 表示全部" />
+                    <TextBlock Text="从模型库选择或直接输入；* 表示全部模型" Style="{StaticResource Hint}" Margin="0,6,0,14" />
+
+                    <TextBlock Text="挡位（输入 token）" Style="{StaticResource FieldLabel}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="TierFromBox" Grid.Column="0" Style="{StaticResource FormInput}"
+                                 ToolTip="挡位起点（含）" />
+                        <TextBox x:Name="TierToBox" Grid.Column="2" Style="{StaticResource FormInput}"
+                                 ToolTip="挡位终点（不含）；留空表示无上限" />
+                    </Grid>
+                    <TextBlock Text="左：起（含）　右：止（不含）；止留空表示无上限，起点留空按 0 计" Style="{StaticResource Hint}" Margin="0,6,0,14" />
+
+                    <TextBlock Text="价格（美元 / 百万 token）" Style="{StaticResource FieldLabel}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="输入" Style="{StaticResource Hint}" Margin="0,0,0,4" />
+                            <TextBox x:Name="InputBox" Style="{StaticResource FormInput}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="输出" Style="{StaticResource Hint}" Margin="0,0,0,4" />
+                            <TextBox x:Name="OutputBox" Style="{StaticResource FormInput}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="4">
+                            <TextBlock Text="缓存读" Style="{StaticResource Hint}" Margin="0,0,0,4" />
+                            <TextBox x:Name="CacheReadBox" Style="{StaticResource FormInput}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="6">
+                            <TextBlock Text="缓存写" Style="{StaticResource Hint}" Margin="0,0,0,4" />
+                            <TextBox x:Name="CacheWriteBox" Style="{StaticResource FormInput}" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Text="留空按 0 计；数值支持千位分隔符（如 1,500）" Style="{StaticResource Hint}" Margin="0,6,0,14" />
+
+                    <TextBlock Text="生效时段（每天）" Style="{StaticResource FieldLabel}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="TimeFromBox" Grid.Column="0" Style="{StaticResource CellCombo}" Height="32" IsEditable="True"
+                                  ToolTip="留空表示全天" />
+                        <ComboBox x:Name="TimeToBox" Grid.Column="2" Style="{StaticResource CellCombo}" Height="32" IsEditable="True"
+                                  ToolTip="可跨零点，如 22:00–06:00" />
+                    </Grid>
+                    <TextBlock Text="左：起　右：止（HH:mm）；留空表示全天，可跨零点（如 22:00–06:00）" Style="{StaticResource Hint}" Margin="0,6,0,14" />
+
+                    <TextBlock Text="有效期至" Style="{StaticResource FieldLabel}" />
+                    <TextBox x:Name="ValidToBox" Style="{StaticResource FormInput}" ToolTip="yyyy-MM-dd，留空表示长期" />
+                    <TextBlock Text="yyyy-MM-dd，留空表示长期" Style="{StaticResource Hint}" Margin="0,6,0,0" />
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </ui:DialogShell>
+</ui:DialogWindow>

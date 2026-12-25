@@ -47,6 +47,8 @@ dotnet build src/installer -c Release
 - **改统计文件或修复数据**：`UsageFiles.cs` 管新建、切换、上一个文件、`usage-selection.json` 与每文件修复路径（默认 `usage-repairs.json`，新建统计文件为同名 `.repairs.json`）；改运行数据清单时同步更新 `tools/build.py` 的 `SKIP_NAMES` / `SKIP_DIRS`、`tools/sync_to_code.py` 的 `SKIP_PARTS` 与安装器 `Program.IsKeptData` 的卸载保留列表。回归需覆盖选择持久化、上一个文件、只清空当前文件、链接拒绝与状态文件写入失败。
 - **改 Kimi Code 轮次补全**：`KimiCodeWireEvidence` 只读解析 `~/.kimi-code/sessions`（可用 `KIMI_CODE_HOME` 覆盖）下的 `agents/main/wire.jsonl`，按会话、模型、Token 与时间唯一匹配补齐缺失的轮次摘要；不修改源文件，原始标识只保留摘要。验证唯一匹配、重复证据、后台轮次与模型不符时保持未识别。
 - **增加程序目录里的运行数据**：除了 `ConfigStore` 与清理逻辑，还要检查 `tools/build.py` 的 `SKIP_NAMES`，避免本地生成的文件被打进 payload；同时确认它是否随配置导出或「重置程序数据」一起处理。
+- **改模型配置、模型库上游勾选或模型映射别名**：`ModelConfig.cs`（`ModelConfig`、`ModelLibrary`、`ModelConfigRules`）→ `ModelConfigsWindow`（草稿 `_draft` + `OnSave` 才写回并重建自动映射）→ `ModelEditWindow`（选模型按 `ModelLibrary.RoutesFor` 自动对应上游、`EndpointFor` 生成程序内映射地址）→ `ModelsWindow`（`ModelRoutes` 随模型库草稿保存）→ `MappingTableView.BuildAliasChoices`（「自定义」+ 上游分组，按配置顺序而非名称排序）。`Config.cs` 的 `ModelRoutes` / `ModelConfigs` 与配置导入、重置、导出同步处理；回归看 `ConfigWindowsRegression`、`MappingRegression`。
+- **加一个工具窗口**：构造末尾调用 `ToolWindow.Attach(this)` 即获得统一标题栏、位置大小记忆与 Esc 关闭；采用「草稿 + 保存」的窗口参照 `ModelsWindow` / `ModelConfigsWindow` 的底部「取消 / 保存」行，工具栏操作只改 `_draft`，`OnSave` 才写回配置并 `ConfigStore.Save`。
 - **改配色**：语义色固定在 `Accent.cs`（错误红 / 警告橙黄），强调色由 `app.ico` 主色 HSL 分桶派生，换图标整套界面跟着换——别把具体色值写死在别处。
 
 ## 图标与配色
@@ -67,7 +69,13 @@ src/
   app/              主程序（WPF + Kestrel，net10.0-windows，自包含单文件）
     ProxyService.cs   核心代理：前缀路由、三种模式、原生 /responses、SSE 流转发、生成请求计数与用量嗅探
     Translator.cs     Chat Completions <-> Responses 请求/响应/SSE 翻译与用量字段映射
-    MainWindow.*      主界面（服务、统计、路由、映射、日志五块）+ 映射表 / 修复数据弹窗
+    MainWindow.*      主界面（服务、统计、路由、映射、日志五块，分隔条可拖动并记住布局）+ 修复数据弹窗
+    MappingTableView.*  模型映射表共用控件（别名预设下拉、双击编辑、列宽）；MappingWindow.* 为独立映射窗口
+    ModelConfig.cs    模型配置数据模型、模型库上游对应（ModelLibrary）与自动映射规则（ModelConfigRules）
+    ModelConfigsWindow.*  模型配置窗口（草稿 + 右下角保存，保存时同步自动映射）
+    ModelEditWindow.* 模型创建 / 编辑窗口（选模型后自动对应上游、程序内映射地址、思考强度与输入输出限制）
+    PriceEditWindow.* 价格规则编辑窗口（与模型编辑共用同一套表单版式）
+    NumberText.cs     千位分隔展示与数字解析
     AppMenu.cs        菜单数据；Icons.cs 从 Public Assets/icons/Unified 取统一图标路径
     KimiCodeIdentity.cs  读取 Kimi Code OpenAI 协议的会话键与用户输入标识
     KimiCodeWireEvidence.cs  只读解析 Kimi Code 本地会话记录，为缺失轮次标识的请求补全摘要
@@ -78,9 +86,9 @@ src/
     WorkBuddyLogEvidence.cs  客户端日志解析器，仅用于独立测试，运行界面不读取客户端日志
     UpstreamSettingsWindow.cs  上游、余额与密钥配置
     SecretProtection.cs  Windows DPAPI 凭据加密与解密
-    PricingWindow.*   价格表编辑（分挡 / 时段 / 有效期）
+    PricingWindow.*   价格表展示（只读、千位分隔，草稿 + 保存）
     PriceSyncWindow.* 价格同步（new-api / LiteLLM / 自定义 JSON）
-    ModelsWindow.*    模型库管理（本地增删、从用量导入、恢复默认）
+    ModelsWindow.*    模型库管理（本地增删、从用量导入、恢复默认、为模型勾选上游，草稿 + 保存）
     ImportWindow.*    配置导入（五类勾选）
     Accent.cs         强调色：从 app.ico 主色派生
     Brand.cs          品牌常量：名称、标语、作者、邮箱、版本
@@ -89,6 +97,7 @@ src/
     UpstreamError.cs  上游英文报错离线翻译成中文（15 条正则）
     TrayMenu.cs       自绘托盘右键菜单
     Toast / ErrorDialog / AboutDialog   自绘通知 / 错误框 / 关于；确认交互见 Ui/
+    Ui/               DialogWindow / DialogShell / DialogMetrics（统一表单对话框）、ToolWindow（工具窗口：标题栏、位置大小记忆、Esc）、ActivationGuard（切回前台保持编辑窗口）、ScrollMetrics
     WindowChrome.cs   DWM 标题栏定制（圆角、边框与标题栏颜色）
   installer/        安装 / 卸载向导（WinForms，net48）
     WizardShell.cs    向导外壳（页面切换、按钮布局）
@@ -103,6 +112,20 @@ tools/
   sync_to_code.py   编辑区 -> 发布区单向同步（按哈希，默认预演）
   sync_icon.py      品牌图标搬运
   shot_installer.py 安装器逐页截图（不点「安装」，截图写入输出目录）
+tests/
+  ConfigWindowsRegression  模型库 / 价格设置 / 模型配置 / 模型编辑窗口（草稿与保存、上游自动对应、自动映射、工具窗口位置记忆）
+  MappingRegression        模型映射表（别名预设分组、编辑与保存）
+  LayoutRegression         主界面布局与分隔条
+  GuiIsolation / StatisticsRegression / ClientDiagnostics / UpstreamIntegration  其余回归
+```
+
+回归测试（均以 STA 线程创建真实 WPF 窗口并泵消息，断言失败返回非零退出码）：
+
+```bash
+for t in ConfigWindowsRegression MappingRegression LayoutRegression GuiIsolation StatisticsRegression ClientDiagnostics UpstreamIntegration; do
+  dotnet run --project tests/$t -c Release
+done
+python tools/no_system_popup.py   # 源码扫黑：禁用系统弹窗 API
 ```
 
 ## 界面怎么验证
@@ -119,7 +142,7 @@ dotnet run --project src/app -c Release -- --test-icons
 
 主窗口核心链路仍需单独验证：启动服务 → 客户端发一条流式请求 → 看概览与用量 → 停止服务。
 
-改过统计或界面后还要手工过一遍：在「模型映射」点「打开映射表」编辑一行，确认主页面同步变化；在「数据 → 修复数据」看预览计数，应用后再撤销，确认明细与 CSV 都跟着变；在「数据 → 新建统计文件」建一份新统计文件，记录用量后经「切回上一个统计文件」与用量页「统计文件」下拉来回切换，确认两份统计和修复数据独立、重启沿用选择且重置只清空当前文件；切换分组、时间范围和模型筛选后重启程序，确认上次选择被恢复；导出 CSV 检查「用量状态」列和未知用量的空值。可选时间范围对全部分组生效，时间桶只出现在时间分组。Kimi Code 的逐轮统计与本地记录补全可用隔离统计副本和 `KIMI_CODE_HOME` 指向的合成会话目录验证。
+改过统计或界面后还要手工过一遍：在「模型映射」点「打开映射表」编辑一行，确认主页面同步变化；在「数据 → 修复数据」看预览计数，应用后再撤销，确认明细与 CSV 都跟着变；在「数据 → 新建统计文件」建一份新统计文件，记录用量后经「切回上一个统计文件」与用量页「统计文件」下拉来回切换，确认两份统计和修复数据独立、重启沿用选择且重置只清空当前文件；切换分组、时间范围和模型筛选后重启程序，确认上次选择被恢复；导出 CSV 检查「用量状态」列和未知用量的空值。可选时间范围对全部分组生效，时间桶只出现在时间分组。Kimi Code 的逐轮统计与本地记录补全可用隔离统计副本和 `KIMI_CODE_HOME` 指向的合成会话目录验证。改过模型配置 / 模型库 / 模型映射时：在模型库勾选上游并保存，再到模型配置选同一模型确认自动对应上游；在模型配置添加、编辑、删除后先取消确认配置未变，再保存确认写入并生成或移除自动映射；在模型映射双击别名确认「自定义」与上游分组顺序。
 
 安装器界面用离屏截图确认：
 
@@ -140,6 +163,10 @@ python tools/shot_installer.py artifacts/OAIRouter-<版本>-setup.exe <输出目
 - **单实例 Mutex 名按安装目录散列**：`OAIRouter.<目录MD5前8位>.mutex`，不同程序目录的实例互不冲突，可以同时各跑一个。再次启动通过 `EventWaitHandle` 唤醒已有实例，不是开新窗口。
 - **`sync_icon.py` 拷贝目标与 csproj 引用不一致**：脚本把图标拷到项目根，csproj 引用的是 `src/app/app.ico` 与 `src/installer/app.ico`，拷完要手动挪。
 - **统计文件路径受管**：只接受 `usage.jsonl` 与 `usage-files/usage-<日期>-<时间>-<12位十六进制>.jsonl`，统计目录、状态文件与修复文件都拒绝重解析点（符号链接 / 联接）。`usage-selection.json` 记录活动文件与上一个文件，写入走同目录临时文件替换；每份统计文件的修复记录跟随该文件（新建文件为同名 `.repairs.json`），不要再假设修复路径只有根目录的 `usage-repairs.json`。新增运行时文件或目录时，同时更新 `build.py` 的 `SKIP_NAMES` / `SKIP_DIRS`、`sync_to_code.py` 的 `SKIP_PARTS` 和安装器卸载保留列表。
+- **发布构建要关闭源码修订号**：仓库有提交后 `dotnet publish` 默认把 `+<HEAD sha>` 写进 InformationalVersion / ProductVersion；发版时用 `IncludeSourceRevisionInInformationalVersion=false python tools/build.py`，保持与历史安装包一致的纯版本号。
+- **工具窗口位置记忆按窗口类名存**：`ToolWindow` 以 `Window.GetType().Name` 作 `AppConfig.WindowBounds` 的键，改类名会让旧记录失效；旧配置的 `MappingWindowBounds` 在 `ConfigStore.FromJson` 里迁移为 `WindowBounds["MappingWindow"]`。
+- **模态编辑窗口要正确返回保存结果**：`ModelEditWindow.Save` 只在 `ComponentDispatcher.IsThreadModal` 为真时设置 `DialogResult`，调用方按 `dialog.Result is null` 判断而非依赖 `ShowDialog() == true`，否则非模态路径会丢掉保存结果（1.0.7 前「点保存没生效」就出在这里）。
+- **模型配置与模型库勾选上游目前只做配置与自动映射**：`ProxyService` 不读取 `ModelConfigs` 与 `ModelRoutes`，文档和测试里不要写成会改变转发；实际生效的是自动生成到 `ModelMap` 的模型映射条目。
 
 ## 同步到发布区
 

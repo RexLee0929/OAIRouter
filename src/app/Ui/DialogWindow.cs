@@ -33,6 +33,7 @@ public class DialogWindow : Window
         ContentRendered += (_, _) =>
         {
             FitToContent();
+            SnapAutoSize();
             WindowChrome.CenterOnOwner(this);
         };
     }
@@ -57,6 +58,21 @@ public class DialogWindow : Window
     {
         base.OnSourceInitialized(e);
         WindowChrome.Apply(this, hideBorder: this is UpstreamSettingsWindow);
+        ActivationGuard.KeepAboveOwner(this);
+    }
+
+    /// <summary>
+    /// SizeToContent 量出来的尺寸可能是小数 DIP：窗口最后一行像素只被内容覆盖一部分，
+    /// 剩下半行露出黑色背景，看上去就是窗口底部一条黑线。渲染完成后把尺寸取整并固定下来。
+    /// </summary>
+    private void SnapAutoSize()
+    {
+        if (SizeToContent == SizeToContent.Manual) return;
+        var width = Width;
+        var height = Height;
+        SizeToContent = SizeToContent.Manual;
+        if (!double.IsNaN(width) && Math.Abs(width - Math.Ceiling(width)) > 0.001) Width = Math.Ceiling(width);
+        if (!double.IsNaN(height)) Height = Math.Ceiling(height);
     }
 
     /// <summary>

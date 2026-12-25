@@ -35,19 +35,9 @@ public partial class MainWindow : Window
     private bool _mapAsc = true;
     private bool _serviceRunning;
 
-    /// <summary>映射表「模式」下拉的选项</summary>
-    public System.Collections.ObjectModel.ObservableCollection<string> ModeOptions { get; } =
-        new() { "跟随路由", "responses", "chat", "rewrite" };
-
-    /// <summary>模型库，供映射表下拉使用</summary>
-    public System.Collections.ObjectModel.ObservableCollection<string> ModelOptions => App.Config.Models;
-
     public MainWindow()
     {
         InitializeComponent();
-        _homeMapping = CreateMappingView();
-        MappingCard.Child = _homeMapping;
-        PreviewKeyDown += (_, args) => HandleMappingEscape(args);
         DataContext = this;
 
         Title = $"{Brand.Name} {Brand.Version}{(App.IsDev ? " Dev" : "")}";
@@ -73,18 +63,14 @@ public partial class MainWindow : Window
             RouteHeader.ColumnDefinitions[i].Width = new GridLength(double.IsFinite(width) ? Math.Clamp(width, 50, 2000) : defaults[i]);
         }
 
-        var mapDefaults = new[] { 150d, 150d, 106d };
-        for (var i = 0; i < mapDefaults.Length; i++)
-        {
-            var width = _cfg.MapColumnWidths is { Length: 3 } ? _cfg.MapColumnWidths[i] : mapDefaults[i];
-            MapHeader.ColumnDefinitions[i].Width = new GridLength(double.IsFinite(width) ? Math.Clamp(width, 50, 2000) : mapDefaults[i]);
-        }
+        ApplyLayout(_cfg.MainLayout);
+        AutoScrollButton.IsChecked = _cfg.AutoScrollLog;
 
         if (_cfg.UsageColumnWidths is { Length: 7 })
             _usageColumnWidths = _cfg.UsageColumnWidths.Select((w, i) => double.IsFinite(w) ? Math.Clamp(w, 40, 2000) : _usageColumnWidths[i]).ToArray();
 
         RouteItems.ItemsSource = _cfg.Routes;
-        MapItems.ItemsSource = _cfg.ModelMap;
+        MappingView.SetItems(_cfg.ModelMap);
         LogList.ItemsSource = LogStore.Instance.Items;
         UsageStats.Load();
         UsageStats.Changed += OnUsageChanged;
@@ -165,6 +151,38 @@ public partial class MainWindow : Window
     {
         base.OnSourceInitialized(e);
         WindowChrome.Apply(this);
+    }
+
+    /* ----------------------------- 窗口状态 ----------------------------- */
+
+    /// <summary>最小化 / 隐藏到托盘之前，窗口是普通还是最大化。恢复时按它还原，别一律打回初始大小。</summary>
+    private WindowState _restoreState = WindowState.Normal;
+    private bool _wasMinimized;
+    private bool _applyingWindowState;
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        if (_applyingWindowState) return;
+
+        var state = WindowState;
+        if (state == WindowState.Minimized)
+        {
+            _wasMinimized = true;
+            return;
+        }
+
+        // 从最小化恢复成「普通」时，如果最小化前是最大化，补回最大化状态（避免点任务栏 / 托盘后掉回初始大小）
+        if (_wasMinimized && state == WindowState.Normal && _restoreState == WindowState.Maximized)
+        {
+            _applyingWindowState = true;
+            try { WindowState = WindowState.Maximized; }
+            finally { _applyingWindowState = false; }
+            state = WindowState;
+        }
+
+        _wasMinimized = false;
+        _restoreState = state;
     }
 
     /* ----------------------------- 菜单 ----------------------------- */
@@ -316,6 +334,8 @@ public partial class MainWindow : Window
             case "add-route": AddRoute(); break;
             case "add-map": AddMap(); break;
             case "pricing": OpenPricing(); break;
+            case "mappings": OpenMappingWindow(); break;
+            case "model-configs": OpenModelConfigs(); break;
             case "import": ImportConfig(); break;
             case "export": ExportConfig(); break;
             case "new-usage-file": ChangeUsageFile(UsageStats.CreateUsageFile); break;
@@ -325,9 +345,8 @@ public partial class MainWindow : Window
             case "models": OpenModels(); break;
             case "reset-routes": ResetRules(); break;
             case "toggle-scroll":
-                _cfg.AutoScrollLog = !_cfg.AutoScrollLog;
-                QueueSave();
-                ShowStatusFlash(_cfg.AutoScrollLog ? "日志已开启自动滚动" : "日志已关闭自动滚动");
+                // 菜单与运行日志标题旁的开关是同一个状态：改按钮的勾选态，事件里统一写配置并提示
+                AutoScrollButton.IsChecked = !_cfg.AutoScrollLog;
                 break;
             case "clear-log": ClearLog(); break;
             case "open-log": OpenLogFile(); break;
@@ -573,7 +592,11 @@ public partial class MainWindow : Window
 
     private void SortRoutes(bool asc) => SortBy(_cfg.Routes, r => r.Name, r => r.Prefix, asc);
 
-    private void SortMaps(bool asc) => SortBy(_cfg.ModelMap, m => m.Alias, m => m.Target, asc);
+    private void SortMaps(bool asc)
+    {
+        MappingView.Sort(asc);
+        QueueSave();
+    }
 
     /// <summary>按主键排序，主键相同再看次键；用 Move 逐项归位，不重建集合。</summary>
     private void SortBy<T>(ObservableCollection<T> list, Func<T, string?> key, Func<T, string?> sub, bool asc)
@@ -596,40 +619,6 @@ public partial class MainWindow : Window
         QueueSave();
     }
 
-    private void OnToggleEditMap(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { DataContext: ModelMapping map }) return;
-        if (map.IsEditing) { _mappingEdits.Remove(map); map.IsEditing = false; }
-        else { _mappingEdits[map] = (map.Alias, map.Target, map.Mode, false); map.IsEditing = true; }
-    }
-
-    private readonly Dictionary<ModelMapping, (string Alias, string Target, string Mode, bool New)> _mappingEdits = new();
-
-    private void CancelMappingEdit(ModelMapping map)
-    {
-        if (_mappingEdits.Remove(map, out var before))
-        {
-            if (before.New) _cfg.ModelMap.Remove(map);
-            else { map.Alias = before.Alias; map.Target = before.Target; map.Mode = before.Mode; }
-        }
-        map.IsEditing = false;
-    }
-
-    private void OnMapKeyDown(object sender, KeyEventArgs e)
-    {
-        if (sender is not FrameworkElement { DataContext: ModelMapping { IsEditing: true } map }) return;
-        if (e.Key == Key.Escape) { CancelMappingEdit(map); e.Handled = true; return; }
-        if (e.Key != Key.Enter) return;
-        if (e.OriginalSource is DependencyObject source)
-        {
-            for (var current = source; current != null && current != sender; current = VisualTreeHelper.GetParent(current))
-                if (current is ComboBox { IsDropDownOpen: true }) return;
-        }
-        _mappingEdits.Remove(map);
-        map.IsEditing = false;
-        e.Handled = true;
-    }
-
     private void OnRemoveRouteRow(object sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: RouteRule rule } button && InlineConfirm.Arm(button, "确认", () => _cfg.Routes.Remove(rule)))
@@ -641,30 +630,7 @@ public partial class MainWindow : Window
     private void AddMap()
     {
         // 上一行还在编辑（说明没填完），不要继续堆新行
-        if (_cfg.ModelMap.Any(m => m.IsEditing))
-        {
-            ShowStatusFlash("先把正在编辑的那一行填完或点对勾结束");
-            return;
-        }
-
-        var map = new ModelMapping
-        {
-            Alias = "alias" + (_cfg.ModelMap.Count + 1),
-            Target = "gpt-6-luna",
-            IsEditing = true,
-        };
-        _mappingEdits[map] = (map.Alias, map.Target, map.Mode, true);
-        _cfg.ModelMap.Insert(0, map);
-        MapScroll.ScrollToTop();
-    }
-
-    private void OnRemoveMapRow(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { DataContext: ModelMapping map })
-        {
-            _mappingEdits.Remove(map);
-            _cfg.ModelMap.Remove(map);
-        }
+        if (MappingView.AddMap() is null) ShowStatusFlash("先把正在编辑的那一行填完或点对勾结束");
     }
 
     private T UiResource<T>(string key) => (T)FindResource(key);
@@ -722,110 +688,11 @@ public partial class MainWindow : Window
 
     private void OpenModels() => ShowToolWindow(() => new ModelsWindow());
 
-    private Grid _homeMapping = null!;
-    private Grid? _popupMapping;
-    private T MapControl<T>(string name) => (T)(_popupMapping ?? _homeMapping).FindName(name);
-    private Grid MapHeader => MapControl<Grid>("MapHeader");
-    private ScrollViewer MapHeaderScroll => MapControl<ScrollViewer>("MapHeaderScroll");
-    private ScrollViewer MapScroll => MapControl<ScrollViewer>("MapScroll");
-    private ItemsControl MapItems => MapControl<ItemsControl>("MapItems");
-    private TextBlock MapEmpty => MapControl<TextBlock>("MapEmpty");
-    private Button MapSortBtn => MapControl<Button>("MapSortBtn");
-    private Grid CreateMappingView() => (Grid)((DataTemplate)MappingCard.Resources["MappingEditorTemplate"]).LoadContent();
+    private void OpenMappingWindow() => ShowToolWindow(() => new MappingWindow());
 
-    private void OnOpenMappingTable(object sender, RoutedEventArgs e)
-    {
-        var widths = MapHeader.ColumnDefinitions.Select(c => c.Width).ToArray();
-        var sort = MapSortBtn.Content;
-        var content = CreateMappingView();
-        _popupMapping = content;
-        try
-        {
-            MapItems.ItemsSource = _cfg.ModelMap;
-            MapEmpty.Visibility = _cfg.ModelMap.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            MapSortBtn.Content = sort;
-            ((Button)content.FindName("OpenMappingButton")).Visibility = Visibility.Collapsed;
-            for (int i = 0; i < widths.Length; i++) MapHeader.ColumnDefinitions[i].Width = widths[i];
-            ShowToolWindow(() =>
-            {
-                var area = SystemParameters.WorkArea;
-                var window = new Window { Title = "模型映射", MinWidth = 460, MinHeight = 150, MaxWidth = area.Width, MaxHeight = area.Height, SizeToContent = SizeToContent.WidthAndHeight, WindowStartupLocation = WindowStartupLocation.CenterOwner, DataContext = DataContext };
-                if (_cfg.MappingWindowBounds is { Length: 4 } bounds && bounds.All(double.IsFinite) && bounds[2] > 0 && bounds[3] > 0)
-                {
-                    window.SizeToContent = SizeToContent.Manual;
-                    window.Width = Math.Clamp(bounds[2], window.MinWidth, Math.Max(window.MinWidth, area.Width));
-                    window.Height = Math.Clamp(bounds[3], window.MinHeight, Math.Max(window.MinHeight, area.Height));
-                    var visible = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
-                    var saved = new Rect(bounds[0], bounds[1], window.Width, window.Height);
-                    if (visible.Contains(saved))
-                    {
-                        window.WindowStartupLocation = WindowStartupLocation.Manual;
-                        window.Left = bounds[0];
-                        window.Top = bounds[1];
-                    }
-                }
-                window.Closing += (_, _) =>
-                {
-                    var rect = window.RestoreBounds;
-                    if (!rect.IsEmpty && rect.Width > 0 && rect.Height > 0)
-                        _cfg.MappingWindowBounds = [rect.Left, rect.Top, rect.Width, rect.Height];
-                };
-                StyleSettingsWindow(window, content);
-                window.PreviewKeyDown += (_, args) => HandleMappingEscape(args);
-                window.Closed += (_, _) => ((Border)window.Content).Child = null;
-                return window;
-            });
-        }
-        finally
-        {
-            _popupMapping = null;
-            MapEmpty.Visibility = _cfg.ModelMap.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            MapSortBtn.Content = _mapAsc ? "别名 ↓" : "别名 ↑";
-            if (_cfg.MapColumnWidths is { Length: 3 } savedWidths)
-                for (int i = 0; i < 3; i++)
-                    if (double.IsFinite(savedWidths[i])) MapHeader.ColumnDefinitions[i].Width = new GridLength(Math.Clamp(savedWidths[i], 50, 2000));
-        }
-    }
+    private void OpenModelConfigs() => ShowToolWindow(() => new ModelConfigsWindow());
 
-    private void HandleMappingEscape(KeyEventArgs e)
-    {
-        if (e.Key != Key.Escape || _mappingEdits.Count == 0) return;
-        foreach (var map in _mappingEdits.Keys.ToArray()) CancelMappingEdit(map);
-        e.Handled = true;
-    }
-
-    private void ObsoleteMappingTable()
-    {
-        ShowToolWindow(() =>
-        {
-            var table = new DataGrid { ItemsSource = new System.Windows.Data.ListCollectionView(_cfg.ModelMap), AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false, Margin = new Thickness(16) };
-            table.Columns.Add(new DataGridTextColumn { Header = "模型别名", Binding = new System.Windows.Data.Binding(nameof(ModelMapping.Alias)), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-            table.Columns.Add(new DataGridTextColumn { Header = "上游模型", Binding = new System.Windows.Data.Binding(nameof(ModelMapping.Target)), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-            table.Columns.Add(new DataGridComboBoxColumn { Header = "模式", ItemsSource = new[] { "跟随路由", "responses", "chat", "rewrite" }, SelectedItemBinding = new System.Windows.Data.Binding(nameof(ModelMapping.ModeDisplay)), Width = 145 });
-            table.Margin = new Thickness(0, 10, 0, 0);
-            table.Background = UiResource<System.Windows.Media.Brush>("CardBrush");
-            table.AlternatingRowBackground = UiResource<System.Windows.Media.Brush>("SoftGrayBrush");
-            table.BorderThickness = new Thickness(0);
-            table.GridLinesVisibility = DataGridGridLinesVisibility.Horizontal;
-            table.HorizontalGridLinesBrush = UiResource<System.Windows.Media.Brush>("LineBrush");
-            table.HeadersVisibility = DataGridHeadersVisibility.Column;
-            table.MinRowHeight = 28;
-            var header = new Style(typeof(System.Windows.Controls.Primitives.DataGridColumnHeader));
-            header.Setters.Add(new Setter(BackgroundProperty, UiResource<System.Windows.Media.Brush>("StatusBgBrush")));
-            header.Setters.Add(new Setter(ForegroundProperty, UiResource<System.Windows.Media.Brush>("SubBrush")));
-            header.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 6, 8, 6)));
-            table.ColumnHeaderStyle = header;
-            var layout = new DockPanel();
-            var title = new TextBlock { Text = "模型映射", Style = UiResource<Style>("H1") };
-            DockPanel.SetDock(title, Dock.Top);
-            layout.Children.Add(title);
-            layout.Children.Add(table);
-            var window = new Window { Title = "模型映射", Width = 840, Height = 520, MinWidth = 520, MinHeight = 300 };
-            StyleSettingsWindow(window, layout);
-            window.Closing += (_, _) => { table.CommitEdit(DataGridEditingUnit.Cell, true); table.CommitEdit(DataGridEditingUnit.Row, true); };
-            return window;
-        });
-    }
+    private void OnOpenMappingTable(object sender, RoutedEventArgs e) => OpenMappingWindow();
 
     /// <summary>设置类窗口：关闭后统一保存配置并刷新统计。</summary>
     private void ShowToolWindow(Func<Window> create)
@@ -929,6 +796,14 @@ public partial class MainWindow : Window
         {
             _cfg.Models.Clear();
             foreach (var model in incoming.Models) _cfg.Models.Add(model);
+            _cfg.ModelRoutes.Clear();
+            foreach (var pair in incoming.ModelRoutes ?? new()) _cfg.ModelRoutes[pair.Key] = pair.Value;
+        }
+
+        if (selection.ModelConfigs)
+        {
+            _cfg.ModelConfigs.Clear();
+            foreach (var config in incoming.ModelConfigs) _cfg.ModelConfigs.Add(config);
         }
 
         ConfigStore.Save(_cfg);
@@ -953,7 +828,9 @@ public partial class MainWindow : Window
 
         _cfg.Models.Clear();
         foreach (var model in fresh.Models) _cfg.Models.Add(model);
+        _cfg.ModelRoutes.Clear();
 
+        _cfg.ModelConfigs.Clear();
         _cfg.Pricing.Clear();
 
         _cfg.Port = fresh.Port;
@@ -961,6 +838,7 @@ public partial class MainWindow : Window
         _cfg.MaxOutputTokens = fresh.MaxOutputTokens;
         _cfg.LogLimit = fresh.LogLimit;
         _cfg.AutoScrollLog = true;
+        AutoScrollButton.IsChecked = true;
         _cfg.ClientType = fresh.ClientType;
         _cfg.ExperimentalDiagnostics = fresh.ExperimentalDiagnostics;
         _cfg.WorkBuddyLogPath = "";
@@ -991,6 +869,7 @@ public partial class MainWindow : Window
     {
         _cfg.Routes.Clear();
         _cfg.ModelMap.Clear();
+        _cfg.ModelConfigs.Clear();
         _cfg.Routes.Add(new RouteRule { Prefix = "openai", Name = "OpenAI 官方", Upstream = "https://api.openai.com", Mode = "responses", BalanceType = "OpenAI" });
         ShowStatusFlash("已恢复默认规则");
     }
@@ -1008,29 +887,104 @@ public partial class MainWindow : Window
         if (!ConfigStore.Save(_cfg)) ShowStatusFlash("列宽保存失败");
     }
 
-    private void OnMapColumnDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+    /* ----------------------------- 五模块布局 ----------------------------- */
+
+    /// <summary>布局比例：服务、请求统计、顶部高度、主体高度、上游高度、日志高度、左列宽度、右列宽度。</summary>
+    private static readonly double[] LayoutDefaults = { 392, 850, 310, 410, 215, 235, 707, 544 };
+
+    /// <summary>把保存的比例写回各行列定义；缺项、非法值回退默认比例。最小尺寸由 XAML 里的 MinWidth / MinHeight 夹取。</summary>
+    private void ApplyLayout(double[]? saved)
     {
-        var column = MapHeader.ColumnDefinitions[Grid.GetColumn((UIElement)sender)];
-        column.Width = new GridLength(Math.Clamp(column.Width.Value + e.HorizontalChange, 50, 2000));
+        var w = new double[LayoutDefaults.Length];
+        for (var i = 0; i < w.Length; i++)
+        {
+            var value = saved is { Length: 8 } ? saved[i] : LayoutDefaults[i];
+            w[i] = double.IsFinite(value) && value > 0 ? Math.Clamp(value, 1, 100000) : LayoutDefaults[i];
+        }
+
+        ServiceCol.Width = new GridLength(w[0], GridUnitType.Star);
+        StatsCol.Width = new GridLength(w[1], GridUnitType.Star);
+        TopRow.Height = new GridLength(w[2], GridUnitType.Star);
+        BodyRow.Height = new GridLength(w[3], GridUnitType.Star);
+        UpstreamRow.Height = new GridLength(w[4], GridUnitType.Star);
+        LogRow.Height = new GridLength(w[5], GridUnitType.Star);
+        LeftCol.Width = new GridLength(w[6], GridUnitType.Star);
+        RightCol.Width = new GridLength(w[7], GridUnitType.Star);
     }
 
-    private void OnMapColumnResize(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    private void OnTopColSplitterDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+        => ResizeStarPair(ServiceCol, StatsCol, e.HorizontalChange);
+
+    private void OnBodyColSplitterDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+        => ResizeStarPair(LeftCol, RightCol, e.HorizontalChange);
+
+    private void OnTopRowSplitterDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+        => ResizeStarPair(TopRow, BodyRow, e.VerticalChange);
+
+    private void OnLeftRowSplitterDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+        => ResizeStarPair(UpstreamRow, LogRow, e.VerticalChange);
+
+    /// <summary>
+    /// 拖动分隔条：把相邻两块按像素重新分配比例（写成星号权重，窗口缩放时仍按比例伸缩）。
+    /// 目标尺寸被夹在 [本块最小尺寸, 总尺寸 − 另一块最小尺寸] 之间，拖到头也不会把任何一块挤没。
+    /// </summary>
+    private static void ResizeStarPair(ColumnDefinition a, ColumnDefinition b, double delta)
+        => ResizePair(a.ActualWidth, b.ActualWidth, a.MinWidth, b.MinWidth, delta, (w, total) =>
+        {
+            a.Width = new GridLength(w, GridUnitType.Star);
+            b.Width = new GridLength(total - w, GridUnitType.Star);
+        });
+
+    private static void ResizeStarPair(RowDefinition a, RowDefinition b, double delta)
+        => ResizePair(a.ActualHeight, b.ActualHeight, a.MinHeight, b.MinHeight, delta, (h, total) =>
+        {
+            a.Height = new GridLength(h, GridUnitType.Star);
+            b.Height = new GridLength(total - h, GridUnitType.Star);
+        });
+
+    private static void ResizePair(double sizeA, double sizeB, double minA, double minB, double delta, Action<double, double> apply)
     {
-        _cfg.MapColumnWidths = MapHeader.ColumnDefinitions.Take(3).Select(c => c.Width.Value).ToArray();
+        var total = sizeA + sizeB;
+        if (!double.IsFinite(total) || total <= 0 || total <= minA + minB) return;
+        var target = Math.Clamp(sizeA + delta, minA, total - minB);
+        if (Math.Abs(target - sizeA) < 0.01) return;
+        apply(target, total);
+    }
+
+    private void OnLayoutSplitterDone(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        _cfg.MainLayout = new[]
+        {
+            ServiceCol.Width.Value, StatsCol.Width.Value,
+            TopRow.Height.Value, BodyRow.Height.Value,
+            UpstreamRow.Height.Value, LogRow.Height.Value,
+            LeftCol.Width.Value, RightCol.Width.Value,
+        };
         _saveTimer.Stop();
-        if (!ConfigStore.Save(_cfg)) ShowStatusFlash("列宽保存失败");
+        if (!ConfigStore.Save(_cfg)) ShowStatusFlash("布局保存失败");
+    }
+
+    /// <summary>运行日志标题旁的「自动滚动」开关：与「视图 → 自动滚动日志」读写同一个配置项。</summary>
+    private void OnAutoScrollToggled(object sender, RoutedEventArgs e)
+    {
+        if (AutoScrollButton is null) return;
+        var on = AutoScrollButton.IsChecked == true;
+        if (on != _cfg.AutoScrollLog)
+        {
+            _cfg.AutoScrollLog = on;
+            if (_ready) QueueSave();
+        }
+        if (!_ready) return;
+        ShowStatusFlash(on ? "日志已开启自动滚动" : "日志已关闭自动滚动");
+        if (on && LogList.Items.Count > 0) LogList.ScrollIntoView(LogList.Items[^1]);
     }
 
     /// <summary>滚动条出现时给表头补同样的右边距，避免列错位。</summary>
     private void OnTableScroll(object sender, ScrollChangedEventArgs e)
     {
-        var routePad = RouteScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible ? SystemParameters.VerticalScrollBarWidth : 0;
+        var routePad = RouteScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible ? ScrollMetrics.Thickness : 0;
         RouteHeaderScroll.Margin = new Thickness(0, 0, routePad, 0);
         RouteHeaderScroll.ScrollToHorizontalOffset(RouteScroll.HorizontalOffset);
-
-        var mapPad = MapScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible ? SystemParameters.VerticalScrollBarWidth : 0;
-        MapHeaderScroll.Margin = new Thickness(0, 0, mapPad, 0);
-        MapHeaderScroll.ScrollToHorizontalOffset(MapScroll.HorizontalOffset);
     }
 
     /* ----------------------------- 用量与计价 ----------------------------- */
@@ -1373,7 +1327,6 @@ public partial class MainWindow : Window
         StatRules.Text = $"{_cfg.Routes.Count} 路由 · {_cfg.ModelMap.Count} 映射";
 
         RouteEmpty.Visibility = _cfg.Routes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        MapEmpty.Visibility = _cfg.ModelMap.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         if (_errorStatus is not null)
         {
@@ -1535,7 +1488,8 @@ public partial class MainWindow : Window
         try
         {
             if (!IsVisible) Show();
-            WindowState = WindowState.Normal;
+            // 最小化 / 隐藏前是最大化就恢复成最大化，别把窗口打回初始大小
+            WindowState = _restoreState == WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
             Activate();
             if (!silent) ShowStatusFlash("窗口已恢复");
         }

@@ -87,6 +87,22 @@ public sealed class PriceRule : INotifyPropertyChanged
     /// <summary>有效期截止 yyyy-MM-dd，留空表示长期</summary>
     public string ValidTo { get => _validTo; set { _validTo = value; OnChanged(); } }
 
+    /// <summary>深拷贝：价格设置窗口里改的是草稿副本，点「保存」才写回配置。</summary>
+    public PriceRule Clone() => new()
+    {
+        Route = Route, Model = Model, TierFrom = TierFrom, TierTo = TierTo,
+        InputPerM = InputPerM, OutputPerM = OutputPerM, CacheReadPerM = CacheReadPerM, CacheWritePerM = CacheWritePerM,
+        TimeFrom = TimeFrom, TimeTo = TimeTo, ValidTo = ValidTo,
+    };
+
+    // 只读展示（价格设置窗口只展示不直接编辑；数值统一千位分隔）
+    [JsonIgnore] public string TierFromText => NumberText.Group(TierFrom);
+    [JsonIgnore] public string TierToText => NumberText.Group(TierTo);
+    [JsonIgnore] public string InputText => NumberText.Price(InputPerM);
+    [JsonIgnore] public string OutputText => NumberText.Price(OutputPerM);
+    [JsonIgnore] public string CacheReadText => NumberText.Price(CacheReadPerM);
+    [JsonIgnore] public string CacheWriteText => NumberText.Price(CacheWritePerM);
+
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnChanged([CallerMemberName] string? n = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
@@ -147,7 +163,11 @@ public sealed class AppConfig
     public bool ExperimentalDiagnostics { get; set; }
     public string WorkBuddyLogPath { get; set; } = "";
     public double[] RouteColumnWidths { get; set; } = { 88, 104, 180, 110, 82 };
+    /// <summary>主界面五模块的分割比例：服务、请求统计、顶部高度、主体高度、上游高度、日志高度、左列宽度、右列宽度。缺省用默认比例。</summary>
+    public double[]? MainLayout { get; set; }
     public double[]? MappingWindowBounds { get; set; }
+    /// <summary>工具窗口上次关闭时的位置与大小（键为窗口类名）：[Left, Top, Width, Height]</summary>
+    public Dictionary<string, double[]> WindowBounds { get; set; } = new();
     public double[] MapColumnWidths { get; set; } = { 150, 150, 106 };
     public bool ShowUsageOnStartup { get; set; }
     public string UsageGrouping { get; set; } = nameof(UsageGroup.Time);
@@ -164,6 +184,14 @@ public sealed class AppConfig
 
     /// <summary>模型库：价格表与映射表的模型名都从这里选，可增删</summary>
     public ObservableCollection<string> Models { get; set; } = new();
+
+    /// <summary>模型库中每个模型勾选的上游（键为模型名，值为上游前缀列表）；没有记录表示不限定上游</summary>
+    public Dictionary<string, string[]> ModelRoutes { get; set; } = new();
+
+    /// <summary>模型配置：按模型绑定上游、接口地址与能力开关，由「模型配置」窗口维护</summary>
+    public ObservableCollection<ModelConfig> ModelConfigs { get; set; } = new();
+    /// <summary>模型配置列表的列宽：模型名称、上游、接口地址、映射类型、能力、输入、输出</summary>
+    public double[] ModelConfigColumnWidths { get; set; } = { 150, 90, 250, 100, 200, 110, 110 };
 
     [JsonIgnore]
     public string ListenPrefix => $"http://127.0.0.1:{Port}";
@@ -223,19 +251,44 @@ public static class ConfigStore
     {
         var cfg = JsonSerializer.Deserialize<AppConfig>(json, Options);
         if (cfg is null) return null;
+        cfg.ModelRoutes ??= new();
+        cfg.WindowBounds ??= new();
+        // 旧配置里模型映射弹窗的位置与大小记在 MappingWindowBounds，迁移到统一的工具窗口位置记录
+        if (!cfg.WindowBounds.ContainsKey("MappingWindow") &&
+            cfg.MappingWindowBounds is { Length: 4 } legacyBounds &&
+            legacyBounds.All(double.IsFinite) && legacyBounds[2] > 0 && legacyBounds[3] > 0)
+            cfg.WindowBounds["MappingWindow"] = legacyBounds;
         using var document = JsonDocument.Parse(json);
-        if (document.RootElement.ValueKind != JsonValueKind.Object ||
-            !document.RootElement.TryGetProperty(nameof(AppConfig.Routes), out var routes) || routes.ValueKind != JsonValueKind.Array)
-            return cfg;
-        var index = 0;
-        foreach (var item in routes.EnumerateArray())
+        if (document.RootElement.ValueKind != JsonValueKind.Object) return cfg;
+
+        if (document.RootElement.TryGetProperty(nameof(AppConfig.Routes), out var routes) && routes.ValueKind == JsonValueKind.Array)
         {
-            if (index >= cfg.Routes.Count) break;
-            var route = cfg.Routes[index++];
-            if (item.ValueKind == JsonValueKind.Object && !item.TryGetProperty(nameof(RouteRule.BalanceType), out _) &&
-                Uri.TryCreate(route.Upstream, UriKind.Absolute, out var uri) &&
-                string.Equals(uri.Host, "api.openai.com", StringComparison.OrdinalIgnoreCase))
-                route.BalanceType = "OpenAI";
+            var index = 0;
+            foreach (var item in routes.EnumerateArray())
+            {
+                if (index >= cfg.Routes.Count) break;
+                var route = cfg.Routes[index++];
+                if (item.ValueKind == JsonValueKind.Object && !item.TryGetProperty(nameof(RouteRule.BalanceType), out _) &&
+                    Uri.TryCreate(route.Upstream, UriKind.Absolute, out var uri) &&
+                    string.Equals(uri.Host, "api.openai.com", StringComparison.OrdinalIgnoreCase))
+                    route.BalanceType = "OpenAI";
+            }
+        }
+
+        // 旧配置的单一「上下文限制」并入新的输入限制（1.0.7 起拆成输入 / 输出限制）
+        if (document.RootElement.TryGetProperty(nameof(AppConfig.ModelConfigs), out var configs) && configs.ValueKind == JsonValueKind.Array)
+        {
+            var configIndex = 0;
+            foreach (var item in configs.EnumerateArray())
+            {
+                if (configIndex >= cfg.ModelConfigs.Count) break;
+                var config = cfg.ModelConfigs[configIndex++];
+                if (item.ValueKind == JsonValueKind.Object &&
+                    item.TryGetProperty("ContextLimit", out var legacy) && legacy.ValueKind == JsonValueKind.Number &&
+                    legacy.TryGetInt32(out var limit) && limit > 0 &&
+                    (!item.TryGetProperty(nameof(ModelConfig.InputLimit), out _) || config.InputLimit is null))
+                    config.InputLimit = limit;
+            }
         }
         return cfg;
     }

@@ -86,6 +86,10 @@ public static class DebugTools
             UiRender.ShotWindow(new ImportWindow(App.Config), Path.Combine(dir, "win-import.png"));
             UiRender.ShotWindow(new PricingWindow(), Path.Combine(dir, "win-pricing.png"));
             UiRender.ShotWindow(new ModelsWindow(), Path.Combine(dir, "win-models.png"));
+            UiRender.ShotWindow(new MappingWindow(), Path.Combine(dir, "win-mapping.png"));
+            UiRender.ShotWindow(new ModelConfigsWindow(), Path.Combine(dir, "win-model-configs.png"));
+            UiRender.ShotWindow(new ModelEditWindow(null), Path.Combine(dir, "win-model-edit.png"));
+            UiRender.ShotWindow(new PriceEditWindow(null), Path.Combine(dir, "win-price-edit.png"));
             UiRender.ShotWindow(new PriceSyncWindow(App.Config), Path.Combine(dir, "win-sync.png"));
             UiRender.ShotWindow(new UpstreamSettingsWindow(new RouteRule(), _ => false, true), Path.Combine(dir, "win-upstream.png"));
             UiRender.ShotWindow(new AboutDialog(), Path.Combine(dir, "win-about.png"));

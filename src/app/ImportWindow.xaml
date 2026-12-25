@@ -25,6 +25,9 @@
             <CheckBox x:Name="ChkModels" Margin="0,0,0,10" IsChecked="True">
                 <TextBlock><Run Text="模型库（" /><Run Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=CheckBox}, Mode=OneWay}" /><Run Text=" 个）" /></TextBlock>
             </CheckBox>
+            <CheckBox x:Name="ChkModelConfigs" Margin="0,0,0,10" IsChecked="True">
+                <TextBlock><Run Text="模型配置（" /><Run Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=CheckBox}, Mode=OneWay}" /><Run Text=" 个）" /></TextBlock>
+            </CheckBox>
             <CheckBox x:Name="ChkSettings" Content="程序设置（端口、token 上下限、日志上限）" IsChecked="False" />
         </StackPanel>
     </ui:DialogShell>

@@ -3,10 +3,13 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="clr-namespace:OAIRouter.Ui"
         Title="价格设置"
-        Width="1240" Height="640" MinWidth="1140" MinHeight="500"
+        Width="1220" Height="640" MinWidth="1160" MinHeight="500"
         Background="#F2F6FB" FontFamily="Microsoft YaHei UI"
         WindowStartupLocation="CenterOwner">
 
+    <!-- 与模型库 / 模型映射 / 模型配置同一套版式：工具栏卡片 + 列表卡片 + 底部取消/保存。
+         列表只展示不直接编辑（数值千位分隔）；添加或选中后点编辑 / 双击行，在统一表单窗口里修改。
+         修改先落在草稿副本上，点「保存」才写回配置；其他方式关窗都不保存。 -->
     <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -19,7 +22,7 @@
         <Border Grid.Row="0" Style="{StaticResource Card}" Padding="14,12">
             <Grid>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="添加一行" Style="{StaticResource GhostButton}" Padding="12,5" Click="OnAdd" />
+                    <Button Content="添加价格" Style="{StaticResource GhostButton}" Padding="12,5" Click="OnAdd" />
                     <Button x:Name="SortBtn" Content="名称 ↑" Style="{StaticResource GhostButton}" Padding="12,5"
                             Margin="6,0,0,0" Click="OnSortByName"
                             ToolTip="按模型名排序，同名按路由和挡位起点；再次点击切换升降序" />
@@ -44,18 +47,18 @@
 
                 <Grid Grid.Row="0">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="96" />
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="88" />
+                        <ColumnDefinition Width="210" />
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="82" />
                         <ColumnDefinition Width="78" />
                         <ColumnDefinition Width="78" />
-                        <ColumnDefinition Width="66" />
-                        <ColumnDefinition Width="66" />
-                        <ColumnDefinition Width="66" />
-                        <ColumnDefinition Width="66" />
-                        <ColumnDefinition Width="80" />
-                        <ColumnDefinition Width="80" />
-                        <ColumnDefinition Width="92" />
-                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="90" />
+                        <ColumnDefinition Width="56" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Grid.ColumnSpan="2" Text="模型" Style="{StaticResource Hint}"
                                Margin="14,0,0,0" VerticalAlignment="Center" />
@@ -67,22 +70,24 @@
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="10" Text="有效期" Style="{StaticResource Hint}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="11" Text="操作" Style="{StaticResource Hint}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Grid>
 
                 <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="96" />
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="88" />
+                        <ColumnDefinition Width="210" />
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="82" />
                         <ColumnDefinition Width="78" />
                         <ColumnDefinition Width="78" />
-                        <ColumnDefinition Width="66" />
-                        <ColumnDefinition Width="66" />
-                        <ColumnDefinition Width="66" />
-                        <ColumnDefinition Width="66" />
-                        <ColumnDefinition Width="80" />
-                        <ColumnDefinition Width="80" />
-                        <ColumnDefinition Width="92" />
-                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="90" />
+                        <ColumnDefinition Width="56" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="路由" Style="{StaticResource Hint}" Margin="14,0,0,0" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="1" Text="模型" Style="{StaticResource Hint}" Margin="10,0,0,0" VerticalAlignment="Center" />
@@ -99,90 +104,79 @@
             </Grid>
         </Border>
 
-        <!-- 规则行 -->
+        <!-- 规则行（只展示；双击或点编辑按钮在统一表单窗口里修改） -->
         <Border Grid.Row="2" Background="White" CornerRadius="8" BorderBrush="{StaticResource LineBrush}"
                 BorderThickness="1" Margin="0,6,0,0" Padding="0,4">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <ItemsControl x:Name="PriceItems">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border BorderBrush="#F1F5FA" BorderThickness="0,0,0,1">
-                                <Grid Height="36">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="78" />
-                                        <ColumnDefinition Width="78" />
-                                        <ColumnDefinition Width="66" />
-                                        <ColumnDefinition Width="66" />
-                                        <ColumnDefinition Width="66" />
-                                        <ColumnDefinition Width="66" />
-                                        <ColumnDefinition Width="80" />
-                                        <ColumnDefinition Width="80" />
-                                        <ColumnDefinition Width="92" />
-                                        <ColumnDefinition Width="30" />
-                                    </Grid.ColumnDefinitions>
+                <Grid>
+                    <ItemsControl x:Name="PriceItems">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="#F1F5FA" BorderThickness="0,0,0,1" Background="Transparent"
+                                        MouseLeftButtonDown="OnRowMouseDown" ToolTip="双击编辑这条价格">
+                                    <Grid Height="38">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="88" />
+                                            <ColumnDefinition Width="210" />
+                                            <ColumnDefinition Width="84" />
+                                            <ColumnDefinition Width="84" />
+                                            <ColumnDefinition Width="82" />
+                                            <ColumnDefinition Width="82" />
+                                            <ColumnDefinition Width="82" />
+                                            <ColumnDefinition Width="82" />
+                                            <ColumnDefinition Width="78" />
+                                            <ColumnDefinition Width="78" />
+                                            <ColumnDefinition Width="90" />
+                                            <ColumnDefinition Width="56" />
+                                        </Grid.ColumnDefinitions>
 
-                                    <ComboBox Grid.Column="0" Style="{StaticResource CellCombo}" Margin="8,0,4,0"
-                                              IsEditable="True"
-                                              ItemsSource="{Binding DataContext.RouteOptions, RelativeSource={RelativeSource AncestorType=Window}}"
-                                              Text="{Binding Route, UpdateSourceTrigger=PropertyChanged}"
-                                              ToolTip="选已添加的路由；* 表示全部" />
+                                        <TextBlock Grid.Column="0" Text="{Binding Route}" ToolTip="{Binding Route}"
+                                                   Style="{StaticResource CellText}" Margin="10,0,4,0" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Model}" ToolTip="{Binding Model}"
+                                                   Style="{StaticResource CellText}" />
+                                        <TextBlock Grid.Column="2" Text="{Binding TierFromText}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource CellText}" Margin="2,0" />
+                                        <TextBlock Grid.Column="3" Text="{Binding TierToText}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource CellText}" Margin="2,0" />
+                                        <TextBlock Grid.Column="4" Text="{Binding InputText}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource CellText}" Margin="2,0" />
+                                        <TextBlock Grid.Column="5" Text="{Binding OutputText}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource CellText}" Margin="2,0" />
+                                        <TextBlock Grid.Column="6" Text="{Binding CacheReadText}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource CellText}" Margin="2,0" />
+                                        <TextBlock Grid.Column="7" Text="{Binding CacheWriteText}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource CellText}" Margin="2,0" />
+                                        <TextBlock Grid.Column="8" Text="{Binding TimeFrom}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource CellText}" Margin="2,0" />
+                                        <TextBlock Grid.Column="9" Text="{Binding TimeTo}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource CellText}" Margin="2,0" />
+                                        <TextBlock Grid.Column="10" Text="{Binding ValidTo}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource CellText}" Margin="2,0" />
 
-                                    <ComboBox Grid.Column="1" Style="{StaticResource CellCombo}" Margin="4,0,4,0"
-                                              IsEditable="True"
-                                              ItemsSource="{Binding DataContext.ModelOptions, RelativeSource={RelativeSource AncestorType=Window}}"
-                                              Text="{Binding Model, UpdateSourceTrigger=PropertyChanged}"
-                                              ToolTip="从模型库选择或直接输入；* 表示全部" />
-
-                                    <TextBox Grid.Column="2" Style="{StaticResource CellInput}"
-                                             Text="{Binding TierFrom, UpdateSourceTrigger=PropertyChanged}"
-                                             HorizontalContentAlignment="Center" />
-                                    <TextBox Grid.Column="3" Style="{StaticResource CellInput}"
-                                             Text="{Binding TierTo, UpdateSourceTrigger=PropertyChanged}"
-                                             HorizontalContentAlignment="Center" />
-
-                                    <TextBox Grid.Column="4" Style="{StaticResource CellInput}"
-                                             Text="{Binding InputPerM, UpdateSourceTrigger=PropertyChanged, StringFormat={}{0:0.####}}"
-                                             HorizontalContentAlignment="Center" />
-                                    <TextBox Grid.Column="5" Style="{StaticResource CellInput}"
-                                             Text="{Binding OutputPerM, UpdateSourceTrigger=PropertyChanged, StringFormat={}{0:0.####}}"
-                                             HorizontalContentAlignment="Center" />
-                                    <TextBox Grid.Column="6" Style="{StaticResource CellInput}"
-                                             Text="{Binding CacheReadPerM, UpdateSourceTrigger=PropertyChanged, StringFormat={}{0:0.####}}"
-                                             HorizontalContentAlignment="Center" />
-                                    <TextBox Grid.Column="7" Style="{StaticResource CellInput}"
-                                             Text="{Binding CacheWritePerM, UpdateSourceTrigger=PropertyChanged, StringFormat={}{0:0.####}}"
-                                             HorizontalContentAlignment="Center" />
-
-                                    <ComboBox Grid.Column="8" Style="{StaticResource CellCombo}" Margin="4,0,2,0"
-                                              IsEditable="True"
-                                              ItemsSource="{Binding DataContext.TimeOptions, RelativeSource={RelativeSource AncestorType=Window}}"
-                                              Text="{Binding TimeFrom, UpdateSourceTrigger=PropertyChanged}" />
-                                    <ComboBox Grid.Column="9" Style="{StaticResource CellCombo}" Margin="2,0,4,0"
-                                              IsEditable="True"
-                                              ItemsSource="{Binding DataContext.TimeOptions, RelativeSource={RelativeSource AncestorType=Window}}"
-                                              Text="{Binding TimeTo, UpdateSourceTrigger=PropertyChanged}" />
-
-                                    <TextBox Grid.Column="10" Style="{StaticResource CellInput}"
-                                             Text="{Binding ValidTo, UpdateSourceTrigger=PropertyChanged}"
-                                             HorizontalContentAlignment="Center" />
-
-                                    <Button Grid.Column="11" Style="{StaticResource RowDelete}" Click="OnRemove"
-                                            HorizontalAlignment="Center" />
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                                        <StackPanel Grid.Column="11" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Button Style="{StaticResource RowBtn}" Click="OnEdit" ToolTip="编辑这条价格">
+                                                <ui:IconView Icon="edit" IconSize="13" IconBrush="{StaticResource SubBrush}" />
+                                            </Button>
+                                            <Button Style="{StaticResource RowDelete}" Click="OnRemove" ToolTip="删除这条价格" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock x:Name="EmptyText" Text="还没有价格规则，点击左上角「添加价格」或「从上游同步」"
+                               Style="{StaticResource Hint}" Margin="12,10,0,0" Visibility="Collapsed" />
+                </Grid>
             </ScrollViewer>
         </Border>
 
         <Grid Grid.Row="3" Margin="0,12,0,0">
             <TextBlock Style="{StaticResource Hint}" VerticalAlignment="Center"
                        Text="匹配优先级：路由精确 &gt; 模型精确 &gt; 限定时段 &gt; 挡位窄；都匹配不上则不计价。" />
-            <Button Content="关闭" Style="{StaticResource PrimaryButton}" Width="96"
-                    HorizontalAlignment="Right" Click="OnClose" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="取消" Style="{StaticResource GhostButton}" Width="84" Click="OnCancel" />
+                <Button Content="保存" Style="{StaticResource PrimaryButton}" Width="96" Margin="8,0,0,0" Click="OnSave" />
+            </StackPanel>
         </Grid>
     </Grid>
 </Window>
