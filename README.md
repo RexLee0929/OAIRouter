@@ -1,5 +1,5 @@
 # OAIRouter
-
+# 发现有更好用的程序了,不再更新
 **本机运行的 OpenAI 兼容网关：多上游路由 + Chat Completions ↔ Responses 协议翻译。**
 
 客户端只要会说 `/v1/chat/completions`，就能经它访问只提供 Responses API 的模型；还能查看用量和花费。服务在本机监听，请求仍会发送给所配置的上游。
